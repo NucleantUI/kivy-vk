@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from kivy.clock import ClockEvent
 
-    from kivy_vulkan.clock import (
+    from kivy_vk.clock import (
         ClockDisplay, DisplayClockBehavior, ClockDisplayFreeInterruptAll,
         ClockDisplayFreeInterruptOnly, ClockDisplayInterrupt)
 
@@ -94,7 +94,7 @@ def make_clock(cls: type[AnyClock], **kwargs: Any) -> AnyClock:
 
 @pytest.fixture
 def clock() -> ClockDisplay:
-    from kivy_vulkan.clock import ClockDisplay
+    from kivy_vk.clock import ClockDisplay
     return make_clock(ClockDisplay)
 
 
@@ -102,7 +102,7 @@ def test_no_clock_of_ours_sleeps() -> None:
     # Kivy's own clocks sleep until the next frame is due (usleep, or a wait
     # on an event). Each of ours takes the place of one of them, and the
     # waiting is its own: for the display, or for nothing.
-    from kivy_vulkan.clock import DISPLAY_CLOCKS, DisplayClockBehavior
+    from kivy_vk.clock import DISPLAY_CLOCKS, DisplayClockBehavior
 
     def slept(*args: object) -> NoReturn:
         raise AssertionError('the clock slept')
@@ -111,8 +111,8 @@ def test_no_clock_of_ours_sleeps() -> None:
     for kivy_clock, ours in DISPLAY_CLOCKS.items():
         assert issubclass(ours, kivy_clock)
         assert issubclass(ours, DisplayClockBehavior)
-        assert ours.idle.__module__ == 'kivy_vulkan.clock'
-        assert ours.async_idle.__module__ == 'kivy_vulkan.clock'
+        assert ours.idle.__module__ == 'kivy_vk.clock'
+        assert ours.async_idle.__module__ == 'kivy_vk.clock'
         clock = make_clock(ours)
         clock.usleep = slept
         for _ in range(3):
@@ -121,18 +121,18 @@ def test_no_clock_of_ours_sleeps() -> None:
 
 
 def test_the_clock_kivy_made_is_paced_by_the_display() -> None:
-    # kivy_vulkan is imported (conftest.py): the Clock every part of Kivy
+    # kivy_vk is imported (conftest.py): the Clock every part of Kivy
     # has is one of ours.
     from kivy.context import get_current_context
 
-    from kivy_vulkan.clock import DisplayClockBehavior
+    from kivy_vk.clock import DisplayClockBehavior
     assert isinstance(get_current_context()['Clock'], DisplayClockBehavior)
 
 
 def test_a_clock_keeps_what_was_scheduled_on_it() -> None:
     # It is the object Kivy made, given a class of ours: nothing that was
     # scheduled before is lost, and what holds the clock still has it.
-    from kivy_vulkan.clock import DISPLAY_CLOCKS, pace_by_display
+    from kivy_vk.clock import DISPLAY_CLOCKS, pace_by_display
     for kivy_clock, ours in DISPLAY_CLOCKS.items():
         clock = kivy_clock()
         called: list[float] = []
@@ -149,7 +149,7 @@ def test_a_clock_keeps_what_was_scheduled_on_it() -> None:
 def test_a_clock_that_is_not_kivy_s_own_is_refused() -> None:
     from kivy.clock import ClockBase as KivyClock
 
-    from kivy_vulkan.clock import pace_by_display
+    from kivy_vk.clock import pace_by_display
 
     class Other(KivyClock):
         pass
@@ -291,7 +291,7 @@ def test_no_refresh_in_time_and_the_frame_is_made_anyway(
 @pytest.fixture(params=['interrupt', 'free_all', 'free_only'])
 def interrupting(
         request: pytest.FixtureRequest) -> Iterator[InterruptingClock]:
-    from kivy_vulkan.clock import ClockDisplayInterrupt, ClockDisplayFreeInterruptAll, \
+    from kivy_vk.clock import ClockDisplayInterrupt, ClockDisplayFreeInterruptAll, \
         ClockDisplayFreeInterruptOnly
     clock = make_clock({
         'interrupt': ClockDisplayInterrupt,
@@ -426,7 +426,7 @@ def test_scheduling_from_another_thread_interrupts_the_wait(
 
 
 def test_free_only_keeps_its_frames_at_the_refreshes() -> None:
-    from kivy_vulkan.clock import ClockDisplayFreeInterruptOnly
+    from kivy_vk.clock import ClockDisplayFreeInterruptOnly
     clock = make_clock(ClockDisplayFreeInterruptOnly)
     clock.start_clock()
     try:
@@ -537,7 +537,7 @@ def real_clock(cls: type[AnyClock]) -> AnyClock:
 
 def test_async_frames_start_at_refreshes_and_other_tasks_run(
         pipe_display: PipeDisplay) -> None:
-    from kivy_vulkan.clock import ClockDisplay
+    from kivy_vk.clock import ClockDisplay
     clock = real_clock(ClockDisplay)
     clock.frame_source = pipe_display
     turns = 0
@@ -568,7 +568,7 @@ def test_async_frames_start_at_refreshes_and_other_tasks_run(
 
 def test_async_no_refresh_in_time_and_the_frame_is_made_anyway(
         pipe_display: PipeDisplay) -> None:
-    from kivy_vulkan.clock import ClockDisplay
+    from kivy_vk.clock import ClockDisplay
     clock = real_clock(ClockDisplay)
     clock.FRAME_SOURCE_TIMEOUT = .05
     clock.frame_source = pipe_display
@@ -586,7 +586,7 @@ def test_async_no_refresh_in_time_and_the_frame_is_made_anyway(
 
 
 def test_async_without_a_display_only_the_other_tasks_get_their_turn() -> None:
-    from kivy_vulkan.clock import ClockDisplay
+    from kivy_vk.clock import ClockDisplay
     clock = real_clock(ClockDisplay)
     clock._max_fps = 60.
     turns = 0
@@ -613,7 +613,7 @@ def test_async_without_a_display_only_the_other_tasks_get_their_turn() -> None:
 @pytest.mark.parametrize('kind', ['interrupt', 'free_all', 'free_only'])
 def test_async_event_scheduled_by_another_task_ends_the_wait(
         kind: str) -> None:
-    from kivy_vulkan.clock import ClockDisplayInterrupt, ClockDisplayFreeInterruptAll, \
+    from kivy_vk.clock import ClockDisplayInterrupt, ClockDisplayFreeInterruptAll, \
         ClockDisplayFreeInterruptOnly
     clock = real_clock({
         'interrupt': ClockDisplayInterrupt,

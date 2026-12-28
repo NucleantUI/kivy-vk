@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-# The Kivy that kivy-vulkan runs on
+# The Kivy that kivy-vk runs on
 # =================================
 #
-# kivy-vulkan is no part of Kivy. It hands Kivy its window, text and
+# kivy-vk is no part of Kivy. It hands Kivy its window, text and
 # clipboard with ``kivy.core.register_external_provider``, which a release
 # of Kivy 2.3 does not have. So the Kivy it runs on is that release with the
 # patches of ``patches/kivy-<version>`` applied, and built without SDL: the
-# window of kivy-vulkan is the only one.
+# window of kivy-vk is the only one.
 #
 # This script takes the release's source from PyPI (checked against the
 # sha256 PyPI gives for it), applies the patches with PyPatcher
@@ -191,7 +191,7 @@ def print_platforms() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description='Builds the patched Kivy that kivy-vulkan runs on.')
+        description='Builds the patched Kivy that kivy-vk runs on.')
     parser.add_argument(
         '--version', default=KIVY_VERSION,
         help='the release of Kivy (default: {})'.format(KIVY_VERSION))

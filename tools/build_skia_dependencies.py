@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-# Skia for kivy-vulkan
+# Skia for kivy-vk
 # ====================
 #
 # Builds Skia from the upstream source (``SKIA``) and fills
-# ``$KIVY_DEPS_ROOT/dist`` with what kivy-vulkan's Skia is built against:
+# ``$KIVY_DEPS_ROOT/dist`` with what kivy-vk's Skia is built against:
 #
 # ``dist/<lib>/libskia.a``
 #     Skia and the libraries it brings (FreeType, HarfBuzz, expat, libpng,
 #     libjpeg-turbo, libwebp, zlib, wuffs), in one static library.
 # ``dist/<lib>/libsvg.a``, ``libskparagraph.a``, ``libskshaper.a``,
 # ``libskunicode_icu.a``, ``libskunicode_core.a``, ``libskresources.a``
-#     Skia's modules (``MODULES``), each a library of its own. kivy-vulkan
+#     Skia's modules (``MODULES``), each a library of its own. kivy-vk
 #     links none of them.
 # ``dist/<lib>/libskia.defines``
 #     the defines it was built with, one a line. What includes Skia's
@@ -31,9 +31,9 @@
 # decoders; the png, jpeg and webp encoders; text shaping and paragraphs
 # (HarfBuzz, ICU), SVG and PDF.
 #
-# kivy-vulkan itself draws text and images with the first library alone.
+# kivy-vk itself draws text and images with the first library alone.
 # The rest is there for skia-python: it draws on a surface of this Skia
-# (``kivy_vulkan.graphics.skia_instructions``), so it has to be built
+# (``kivy_vk.graphics.skia_instructions``), so it has to be built
 # against this very build, and it binds all of Skia. It is pointed here
 # with the variables this script prints when it is done, and built as it
 # is.

@@ -1,4 +1,4 @@
-# The Vulkan window provider (kivy_vulkan.core.window.window_vulkan).
+# The Vulkan window provider (kivy_vk.core.window.window_vulkan).
 #
 # Four kinds of tests:
 #
@@ -11,7 +11,7 @@
 # * More than one window at once: the provider has nothing that ties it to a
 #   single one.
 #
-# Run with `uv run pytest`: conftest.py imports kivy_vulkan first and keeps
+# Run with `uv run pytest`: conftest.py imports kivy_vk first and keeps
 # the native window off the screen.
 from __future__ import annotations
 
@@ -30,9 +30,9 @@ if TYPE_CHECKING:
     from types import ModuleType
     from typing import Any, Literal
 
-    from kivy_vulkan.clock import ClockDisplay, FrameSource
-    from kivy_vulkan.core.window._window_vulkan import _WindowVulkanStorage
-    from kivy_vulkan.core.window.window_vulkan import WindowVulkan
+    from kivy_vk.clock import ClockDisplay, FrameSource
+    from kivy_vk.core.window._window_vulkan import _WindowVulkanStorage
+    from kivy_vk.core.window.window_vulkan import WindowVulkan
     from kivy.input.motionevent import MotionEvent
 
     Event = tuple[int | float | str | bytes | None, ...]
@@ -54,7 +54,7 @@ MAC_KEYS = {
 @pytest.fixture
 def window_vulkan() -> ModuleType:
     # Not at import: importing Kivy's window package makes the window.
-    from kivy_vulkan.core.window import window_vulkan
+    from kivy_vk.core.window import window_vulkan
     return window_vulkan
 
 
@@ -648,8 +648,8 @@ def test_native_cursor_names(native: WindowVulkan) -> None:
 
 
 def test_clipboard_round_trip(window_vulkan: ModuleType) -> None:
-    from kivy_vulkan.core.window import _window_vulkan as native
-    from kivy_vulkan.core.clipboard.clipboard_vulkan import ClipboardVulkan
+    from kivy_vk.core.window import _window_vulkan as native
+    from kivy_vk.core.clipboard.clipboard_vulkan import ClipboardVulkan
 
     # A clipboard of the test's own: what the user copied stays.
     native.clipboard_use_private(True)
@@ -720,7 +720,7 @@ def _clear_and_show(
 def display(native: WindowVulkan) -> Iterator[ModuleType]:
     # The native window counted as shown by a display, though it is hidden;
     # the test makes up the refreshes. Gives the module that waits for them.
-    from kivy_vulkan.core.window import _window_vulkan
+    from kivy_vk.core.window import _window_vulkan
     storage = native._win
     assert storage.frame_sync
     if not storage.test_event('framesync', a=1):
@@ -764,7 +764,7 @@ def display_clock() -> ClockDisplay:
     # A clock of the default kind on the display of the windows, whichever
     # kind the application's own is (KIVY_CLOCK).
     from kivy.clock import Clock
-    from kivy_vulkan.clock import ClockDisplay
+    from kivy_vk.clock import ClockDisplay
     clock = ClockDisplay()
     clock.frame_source = Clock.frame_source
     return clock
@@ -775,13 +775,13 @@ def test_native_display_clocks_the_window_shown_or_not(
     # The window is hidden in a test run. It is still on a display, and that
     # display's refreshes are its frames: nothing sleeps towards maxfps.
     from kivy.clock import Clock
-    from kivy_vulkan.core.window import _window_vulkan
+    from kivy_vk.core.window import _window_vulkan
     storage = native._win
     assert storage.frame_sync
     assert _window_vulkan.frame_sync_active()
     assert Clock.frame_source is not None and Clock.frame_source.active
     # The clock asks this one without a call of Python.
-    from kivy_vulkan.clock import NativeFrameSource
+    from kivy_vk.clock import NativeFrameSource
     assert isinstance(Clock.frame_source, NativeFrameSource)
 
     _window_vulkan.wait_frame(1)        # one that had come already
@@ -810,7 +810,7 @@ def test_native_async_loop_is_clocked_by_the_display_too(
     # have to run. The refreshes reach it through a file descriptor.
     import asyncio
     from kivy.clock import Clock
-    from kivy_vulkan.core.window import _window_vulkan
+    from kivy_vk.core.window import _window_vulkan
     storage = native._win
     assert storage.frame_sync
     rate = storage.get_refresh_rate()
@@ -912,7 +912,7 @@ def test_native_window_follows_its_display_whatever_vsync_says(
     # `vsync` is about handing a frame over to the display. The refreshes
     # clock the frames either way.
     from kivy.config import Config
-    from kivy_vulkan.core.window._window_vulkan import _WindowVulkanStorage
+    from kivy_vk.core.window._window_vulkan import _WindowVulkanStorage
     old = Config.get('graphics', 'vsync')
     Config.set('graphics', 'vsync', '0')
     second = _WindowVulkanStorage()
@@ -1040,7 +1040,7 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(
 
 def test_two_native_windows_keep_their_events_and_frames_apart(
         native: WindowVulkan) -> None:
-    from kivy_vulkan.core.window._window_vulkan import _WindowVulkanStorage
+    from kivy_vk.core.window._window_vulkan import _WindowVulkanStorage
     first = native._win
     turn(native)
 

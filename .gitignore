@@ -222,7 +222,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# kivy-vulkan
+# kivy-vk
 # The Kivy wheel tools/build_kivy.py makes, and what the dependency scripts
 # build.
 wheelhouse/
@@ -230,13 +230,13 @@ kivy-dependencies/
 # Kivy's settings, when KIVY_HOME is set to this folder for a run.
 .kivy/
 # What Cython and setup.py generate beside the sources.
-src/kivy_vulkan/clock.c
-src/kivy_vulkan/core/window/_window_vulkan.c
-src/kivy_vulkan/graphics/cgl_vulkan.c
-src/kivy_vulkan/graphics/skia_instructions.c
-src/kivy_vulkan/graphics/vk_instructions.c
-src/kivy_vulkan/graphics/vulkan_backend/vulkan_context.cpp
-src/kivy_vulkan/skia/_skia.cpp
-src/kivy_vulkan/vkgl/src/vkgl_gl_protos.h
+src/kivy_vk/clock.c
+src/kivy_vk/core/window/_window_vulkan.c
+src/kivy_vk/graphics/cgl_vulkan.c
+src/kivy_vk/graphics/skia_instructions.c
+src/kivy_vk/graphics/vk_instructions.c
+src/kivy_vk/graphics/vulkan_backend/vulkan_context.cpp
+src/kivy_vk/skia/_skia.cpp
+src/kivy_vk/vkgl/src/vkgl_gl_protos.h
 # uv's lock names the Kivy wheel of this machine, by this machine's path.
 uv.lock

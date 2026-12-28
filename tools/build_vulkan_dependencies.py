@@ -2,7 +2,7 @@
 # Vulkan backend dependencies
 # ===========================
 #
-# Fills ``$KIVY_DEPS_ROOT/dist`` with what the Vulkan layer of kivy-vulkan
+# Fills ``$KIVY_DEPS_ROOT/dist`` with what the Vulkan layer of kivy-vk
 # is built against: the Vulkan and shaderc headers, a Vulkan library and
 # shaderc. One script for every platform; what differs between them is in the
 # ``PLATFORMS`` table below and nowhere else.
@@ -159,7 +159,7 @@ HEADERS: tuple[Headers, ...] = (
                '708',
         archive_root='shaderc-2024.3/libshaderc/include'),
     # The vk* functions as pointers, filled from whichever Vulkan library
-    # is loaded when Kivy starts (kivy_vulkan/vkgl). Not newer than the Vulkan
+    # is loaded when Kivy starts (kivy_vk/vkgl). Not newer than the Vulkan
     # headers above: it names every function of its own version.
     Headers(
         directories=('volk',),
@@ -1068,7 +1068,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     project_root = Path(__file__).resolve().parent.parent
 
     parser = argparse.ArgumentParser(
-        description='Build what kivy-vulkan is built against.')
+        description='Build what kivy-vk is built against.')
     parser.add_argument(
         '--platform', choices=sorted(PLATFORMS),
         help='target platform (default: this machine\'s)')

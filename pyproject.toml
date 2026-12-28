@@ -1,5 +1,5 @@
 [project]
-name = "kivy-vulkan"
+name = "kivy-vk"
 version = "0.1.0"
 description = "Vulkan provider for Kivy apps: the window, Kivy's OpenGL calls on Vulkan, text and images by Skia, SPIR-V shaders"
 readme = "README.md"
@@ -31,13 +31,13 @@ namespaces = false
 include-package-data = false
 
 [tool.setuptools.package-data]
-kivy_vulkan = ["**/*.pyi", "**/*.pxd", "vkgl/include/*.h"]
+kivy_vk = ["**/*.pyi", "**/*.pxd", "vkgl/include/*.h"]
 
 [dependency-groups]
 dev = ["pytest>=8"]
 
 # Kivy comes from ./wheelhouse and from nowhere else: PyPI has a Kivy of the
-# same version, without what kivy-vulkan registers itself with.
+# same version, without what kivy-vk registers itself with.
 # `uv run tools/build_kivy.py` builds it there.
 [[tool.uv.index]]
 name = "wheelhouse"
@@ -57,13 +57,13 @@ cache-keys = [
     { file = "setup.py" },
     { file = "src/**/*.pyx" },
     { file = "src/**/*.pxd" },
-    { file = "src/kivy_vulkan/vkgl/include/*.h" },
-    { file = "src/kivy_vulkan/vkgl/src/vkgl_*.cpp" },
-    { file = "src/kivy_vulkan/vkgl/src/vkgl_[!g]*.h" },
-    { file = "src/kivy_vulkan/vkgl/generate_gl_protos.py" },
-    { file = "src/kivy_vulkan/skia/skia_implem.*" },
-    { file = "src/kivy_vulkan/core/window/_window_vulkan_implem.h" },
-    { file = "src/kivy_vulkan/core/window/_window_vulkan_*.m" },
+    { file = "src/kivy_vk/vkgl/include/*.h" },
+    { file = "src/kivy_vk/vkgl/src/vkgl_*.cpp" },
+    { file = "src/kivy_vk/vkgl/src/vkgl_[!g]*.h" },
+    { file = "src/kivy_vk/vkgl/generate_gl_protos.py" },
+    { file = "src/kivy_vk/skia/skia_implem.*" },
+    { file = "src/kivy_vk/core/window/_window_vulkan_implem.h" },
+    { file = "src/kivy_vk/core/window/_window_vulkan_*.m" },
     { env = "KIVY_DEPS_ROOT" },
     # Another build of Skia: tools/build_skia_dependencies.py writes this
     # file last.

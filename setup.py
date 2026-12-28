@@ -1,4 +1,4 @@
-# The extensions of kivy-vulkan. What the project is, is in pyproject.toml.
+# The extensions of kivy-vk. What the project is, is in pyproject.toml.
 #
 # They are compiled against the Kivy that is installed where this runs: its
 # Cython declarations (kivy/graphics/*.pxd) and its headers. Kivy itself is
@@ -38,10 +38,10 @@ from setuptools.command.build_ext import build_ext
 ROOT: Path = Path(__file__).resolve().parent
 
 #: The package, from this file's folder: setuptools takes no absolute path.
-PACKAGE: str = 'src/kivy_vulkan'
+PACKAGE: str = 'src/kivy_vk'
 
 #: The extension that holds the Vulkan layer, and opens the Vulkan driver.
-VULKAN_CONTEXT: str = 'kivy_vulkan.graphics.vulkan_backend.vulkan_context'
+VULKAN_CONTEXT: str = 'kivy_vk.graphics.vulkan_backend.vulkan_context'
 
 #: The files of ``vkgl/src`` every platform compiles.
 VKGL_SOURCES: tuple[str, ...] = (
@@ -129,7 +129,7 @@ def kivy_folder() -> Path:
     spec = importlib.util.find_spec('kivy')
     if spec is None or not spec.submodule_search_locations:
         raise SystemExit(
-            'kivy-vulkan is built against an installed Kivy, and none is '
+            'kivy-vk is built against an installed Kivy, and none is '
             'installed here. Build its wheel: uv run tools/build_kivy.py')
     return Path(spec.submodule_search_locations[0])
 
@@ -184,7 +184,7 @@ def need(files: list[Path], script: str) -> None:
     missing = [str(path) for path in files if not path.exists()]
     if missing:
         raise SystemExit(
-            'kivy-vulkan: not found:\n    {}\nRun: uv run tools/{}\n(it '
+            'kivy-vk: not found:\n    {}\nRun: uv run tools/{}\n(it '
             'fills kivy-dependencies/dist), or set KIVY_DEPS_ROOT to where '
             'it was run.'.format('\n    '.join(missing), script))
 
@@ -201,7 +201,7 @@ def extensions() -> list[Extension]:
     platform = PLATFORMS.get(sys.platform)
     if platform is None:
         raise SystemExit(
-            'kivy-vulkan: no row for {} in PLATFORMS of setup.py'.format(
+            'kivy-vk: no row for {} in PLATFORMS of setup.py'.format(
                 sys.platform))
     kivy = kivy_folder()
     kivy_headers = kivy_includes(kivy)
@@ -255,7 +255,7 @@ def extensions() -> list[Extension]:
         # Kivy's GL function table, pointed at the functions above. It has
         # Kivy's GL types and links no OpenGL.
         Extension(
-            'kivy_vulkan.graphics.cgl_vulkan',
+            'kivy_vk.graphics.cgl_vulkan',
             ['{}/graphics/cgl_vulkan.pyx'.format(PACKAGE)],
             include_dirs=kivy_headers,
         ),
@@ -263,20 +263,20 @@ def extensions() -> list[Extension]:
         # direct part's header and links nothing: its functions come as a
         # table from vulkan_context.
         Extension(
-            'kivy_vulkan.graphics.vk_instructions',
+            'kivy_vk.graphics.vk_instructions',
             ['{}/graphics/vk_instructions.pyx'.format(PACKAGE)],
             include_dirs=kivy_headers + [vkgl_include],
         ),
         # The clock's wait for the display. It has the types of Kivy's
         # clock and links nothing.
         Extension(
-            'kivy_vulkan.clock',
+            'kivy_vk.clock',
             ['{}/clock.pyx'.format(PACKAGE)],
         ),
         # The native window. It links nothing of Vulkan: the surface is
         # made by vulkan_context, from the address of what the window gives.
         Extension(
-            'kivy_vulkan.core.window._window_vulkan',
+            'kivy_vk.core.window._window_vulkan',
             ['{}/core/window/_window_vulkan.pyx'.format(PACKAGE),
              '{}/core/window/{}'.format(PACKAGE, platform.window_source)],
             extra_compile_args=list(platform.window_compile_args),
@@ -285,7 +285,7 @@ def extensions() -> list[Extension]:
         # Skia, static, drawing into the textures and targets of the Vulkan
         # layer whose device it shares.
         Extension(
-            'kivy_vulkan.skia._skia',
+            'kivy_vk.skia._skia',
             ['{}/skia/_skia.pyx'.format(PACKAGE),
              '{}/skia/skia_implem.cpp'.format(PACKAGE)],
             language='c++',
@@ -303,7 +303,7 @@ def extensions() -> list[Extension]:
         # has no Skia of its own: the surface comes from the extension
         # above.
         Extension(
-            'kivy_vulkan.graphics.skia_instructions',
+            'kivy_vk.graphics.skia_instructions',
             ['{}/graphics/skia_instructions.pyx'.format(PACKAGE)],
             include_dirs=kivy_headers + [vkgl_include],
         ),

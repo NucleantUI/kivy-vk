@@ -1,4 +1,4 @@
-# kivy_vulkan.graphics.skia_instructions: the instruction whose picture is
+# kivy_vk.graphics.skia_instructions: the instruction whose picture is
 # drawn on a surface of Skia's, handed out in a capsule.
 #
 # What takes the surface out of the capsule here is _skia.TakenSurface,
@@ -24,10 +24,10 @@ import pytest
 from kivy.graphics import (
     ClearBuffers, ClearColor, Color, Fbo, PopMatrix, PushMatrix, Rectangle,
     Scale, Translate)
-from kivy_vulkan.graphics.skia_instructions import SkiaSurfaceInstruction
-from kivy_vulkan.graphics.vk_instructions import (
+from kivy_vk.graphics.skia_instructions import SkiaSurfaceInstruction
+from kivy_vk.graphics.vk_instructions import (
     ShaderBuffer, VkCanvas, VkImage, VkShader, spirv_assemble)
-from kivy_vulkan.skia._skia import TakenSurface
+from kivy_vk.skia._skia import TakenSurface
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

@@ -1,4 +1,4 @@
-# kivy_vulkan.graphics.vk_instructions: shaders given as SPIR-V, the canvas that
+# kivy_vk.graphics.vk_instructions: shaders given as SPIR-V, the canvas that
 # draws into an image of its own, and the post shaders of that canvas.
 #
 # Everything is drawn into an Fbo of Kivy's, the way a widget's canvas is
@@ -10,7 +10,7 @@
 # compiled from on top. Their interface is the one PySpirv gives its .spv
 # files.
 #
-# Run with `uv run pytest`: conftest.py imports kivy_vulkan first and keeps
+# Run with `uv run pytest`: conftest.py imports kivy_vk first and keeps
 # the native window off the screen.
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from kivy.graphics import (
     Rectangle, ScissorPop, ScissorPush, StencilPop, StencilPush,
     StencilUnUse, StencilUse, Translate)
 from kivy.graphics.texture import Texture
-from kivy_vulkan.graphics.vk_instructions import (
+from kivy_vk.graphics.vk_instructions import (
     ShaderBuffer, ShaderInput, VkCanvas, VkDraw, VkImage,
     VkInstructionGroup, VkMesh, VkRenderContext, VkShader, spirv_assemble)
 from kivy.properties import ListProperty, NumericProperty

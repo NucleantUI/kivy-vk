@@ -1,7 +1,7 @@
 # Vulkan GL backend tests
 # =======================
 #
-# The OpenGL ES 2 calls Kivy makes, implemented on Vulkan (``kivy_vulkan/vkgl``),
+# The OpenGL ES 2 calls Kivy makes, implemented on Vulkan (``kivy_vk/vkgl``),
 # checked the way Kivy uses them: through the function table, with Kivy's
 # default shader, drawing into an offscreen surface and reading the pixels
 # back.
@@ -28,8 +28,8 @@ import pytest
 
 from kivy.graphics import opengl as gl
 
-from kivy_vulkan.graphics import cgl_vulkan
-from kivy_vulkan.graphics.vulkan_backend import vulkan_context
+from kivy_vk.graphics import cgl_vulkan
+from kivy_vk.graphics.vulkan_backend import vulkan_context
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -271,7 +271,7 @@ def test_a_driver_that_cannot_be_used_is_an_error(
     # The driver is the process's: asked for in one of its own. No other
     # driver is tried in its place.
     code = (
-        'from kivy_vulkan.graphics.vulkan_backend import vulkan_context\n'
+        'from kivy_vk.graphics.vulkan_backend import vulkan_context\n'
         'try:\n'
         '    vulkan_context.init()\n'
         'except RuntimeError as error:\n'
@@ -282,7 +282,7 @@ def test_a_driver_that_cannot_be_used_is_an_error(
         [sys.executable, '-c', code], capture_output=True, text=True,
         env=dict(os.environ, KIVY_VULKAN_DRIVER=driver,
                  KIVY_NO_ARGS='1', KIVY_NO_CONSOLELOG='1',
-                 # Where this process found kivy_vulkan.
+                 # Where this process found kivy_vk.
                  PYTHONPATH=os.pathsep.join(sys.path)))
     assert 'refused: Vulkan: could not initialize: ' + reason \
         in result.stdout, result.stdout + result.stderr

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from kivy_vulkan.skia import _skia
+from kivy_vk.skia import _skia
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from typing import Any, Self
 
     from kivy.core.image import Image
-    from kivy_vulkan.core.text.text_skia import LabelSkia
+    from kivy_vk.core.text.text_skia import LabelSkia
     from kivy.core.window import WindowBase
     from kivy.graphics.texture import Texture
 
@@ -426,7 +426,7 @@ def test_a_frame_that_is_no_image_is_left_to_the_next_loader() -> None:
     # Kivy hands the stream this loader refused to its next loader, which
     # has to find it as it was: the one of Kivy 2.3 for ImageIO dies on a
     # stream that is at its end.
-    from kivy_vulkan.core.image.img_skia import ImageLoaderSkia
+    from kivy_vk.core.image.img_skia import ImageLoaderSkia
     stream = io.BytesIO(b'not a png')
     with pytest.raises(Exception, match='Unable to load image'):
         ImageLoaderSkia('1.png', ext='png', rawdata=stream, inline=True)
@@ -451,7 +451,7 @@ def test_the_loader_makes_the_texture_of_a_frame_of_another_loader() -> None:
     # In a sequence, the loader of the last frame makes every texture: of
     # the frames it holds no pixels of, and of those another loader read.
     from kivy.core.image import ImageData
-    from kivy_vulkan.core.image.img_skia import ImageLoaderSkia
+    from kivy_vk.core.image.img_skia import ImageLoaderSkia
     loader = ImageLoaderSkia(
         'sequence.png', ext='png', rawdata=io.BytesIO(png(4, 2, SECOND)),
         inline=True, nocache=True)
