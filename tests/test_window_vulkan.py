@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import ctypes
 import sys
 import time
 from typing import TYPE_CHECKING
@@ -63,6 +64,39 @@ ANDROID_KEYS = {
 
 # What happens to an Android app's Activity (KVW_ANDROID_*).
 ANDROID_RESUMED, ANDROID_PAUSED = 1, 2
+
+# The actions of Android's MotionEvent and KeyEvent.
+ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
+
+_ANDROID_REQUEST = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int)
+
+
+class AndroidRequests(ctypes.Structure):
+    # kvw_android_requests of _window_vulkan_android.h.
+    _fields_ = [
+        ('userdata', ctypes.c_void_p),
+        ('text_input', _ANDROID_REQUEST),
+        ('keep_screen_on', _ANDROID_REQUEST),
+        ('fullscreen', _ANDROID_REQUEST),
+    ]
+
+
+class AndroidHost(ctypes.Structure):
+    # kvw_android_host of the same: what an app's host calls.
+    _fields_ = [
+        ('size', ctypes.c_size_t),
+        ('surface', ctypes.CFUNCTYPE(
+            None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int)),
+        ('activity', ctypes.CFUNCTYPE(None, ctypes.c_int)),
+        ('touch', ctypes.CFUNCTYPE(
+            None, ctypes.c_int, ctypes.c_int, ctypes.c_double,
+            ctypes.c_double, ctypes.c_double)),
+        ('key', ctypes.CFUNCTYPE(
+            None, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)),
+        ('text', ctypes.CFUNCTYPE(None, ctypes.c_char_p)),
+        ('keyboard', ctypes.CFUNCTYPE(None, ctypes.c_double)),
+        ('requests', ctypes.CFUNCTYPE(None, ctypes.POINTER(AndroidRequests))),
+    ]
 
 # Mac virtual key codes, for the made-up key events of the native window.
 MAC_KEYS = {
@@ -701,6 +735,123 @@ def test_native_place_to_draw_in_goes_and_comes_back_on_android(
         android.canvas.ask_update()
         turn(android, 10)
     assert tuple(android.size) == (width, height)
+
+
+def test_native_host_tells_the_window_on_android(
+        android: WindowVulkan) -> None:
+    # What an app's host does: it takes the functions out of the capsule, and
+    # calls them from the Activity's thread, which is not Python's.
+    import threading
+    from kivy.uix.widget import Widget
+    from kivy_vk.core.window import _window_vulkan
+    storage = android._win
+    surface = storage.surface
+    width, height = storage.window_size
+
+    name = b'kivy_vk.core.window._window_vulkan.host'
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.restype = ctypes.c_void_p
+    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    host = AndroidHost.from_address(get_pointer(_window_vulkan.host, name))
+    assert host.size == ctypes.sizeof(AndroidHost)
+
+    def tell(*calls: Callable[[], None], turns: int = 2) -> None:
+        def run() -> None:
+            for call in calls:
+                call()
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        thread.join()
+        turn(android, turns)
+
+    asked: list[tuple[str, int]] = []
+
+    def request(name: str) -> Callable[[int | None, int], None]:
+        def handler(userdata: int | None, value: int) -> None:
+            asked.append((name, value))
+        return handler
+
+    requests = AndroidRequests(
+        None, _ANDROID_REQUEST(request('text_input')),
+        _ANDROID_REQUEST(request('keep_screen_on')),
+        _ANDROID_REQUEST(request('fullscreen')))
+    seen: list[tuple[str, float, float]] = []
+
+    def record(name: str) -> Callable[[WindowVulkan, MotionEvent], None]:
+        def handler(window: WindowVulkan, touch: MotionEvent) -> None:
+            seen.append((name, round(touch.sx, 3), round(touch.sy, 3)))
+        return handler
+
+    handlers = {name: record(name) for name in (
+        'on_touch_down', 'on_touch_move', 'on_touch_up')}
+    android.bind(**handlers)
+    keyboard = None
+    try:
+        # Touches, one a frame (see the test of the fingers).
+        tell(lambda: host.touch(ACTION_DOWN, 0, width / 4, height / 4, 1.))
+        tell(lambda: host.touch(ACTION_MOVE, 0, width / 2, height / 2, 1.))
+        tell(lambda: host.touch(ACTION_UP, 0, width / 2, height / 2, 0.))
+        assert seen == [
+            ('on_touch_down', .25, .75),
+            ('on_touch_move', .5, .5),
+            ('on_touch_up', .5, .5),
+        ]
+
+        # Keys.
+        tell(lambda: host.key(ACTION_DOWN, ANDROID_KEYS['a'], 0, 0),
+             lambda: host.key(ACTION_UP, ANDROID_KEYS['a'], 0, 0))
+        assert [event[1:3] for event in android.recorder.named(
+            'on_key_down', 'on_key_up')] == [(97, 4), (97, 4)]
+
+        # What the window asks of the host: what is wanted by the time the
+        # host says whom to ask, and each change after.
+        tell(lambda: host.requests(ctypes.byref(requests)))
+        assert sorted(name for name, _ in asked) == [
+            'fullscreen', 'keep_screen_on', 'text_input']
+        assert ('text_input', 0) in asked
+        del asked[:]
+
+        def closed() -> None:
+            pass
+
+        keyboard = android.request_keyboard(closed, Widget(), 'text')
+        turn(android)
+        assert asked == [('text_input', 1)]
+        # The keyboard the host then shows, and what is typed on it.
+        tell(lambda: host.keyboard(120.),
+             lambda: host.text('h\u00e9'.encode('utf-8')))
+        assert android.keyboard_height == 120
+        assert android.recorder.named('on_textinput') == [
+            ('on_textinput', 'h\u00e9')]
+        keyboard.release()
+        keyboard = None
+        turn(android)
+        assert asked == [('text_input', 1), ('text_input', 0)]
+        tell(lambda: host.keyboard(0.))
+        assert android.keyboard_height == 0
+
+        # The place to draw in goes, and comes back where it was.
+        place = storage.get_native_handle()
+        tell(lambda: host.surface(None, 0, 0))
+        assert not surface.has_window
+        assert not storage.get_native_handle()
+        tell(lambda: host.surface(place, 0, 0), turns=10)
+        assert surface.has_window
+        assert storage.get_native_handle() == place
+        assert tuple(storage.window_size) == (width, height)
+        surface.capture_next_present()
+        android.canvas.ask_update()
+        turn(android)
+        shown = surface.captured()
+        if shown is not None:
+            assert shown[:2] == (width, height)
+    finally:
+        if keyboard is not None:
+            keyboard.release()
+        android.unbind(**handlers)
+        # Before the functions above are gone.
+        tell(lambda: host.requests(None))
 
 
 def test_native_fingers_are_kivys_touches(native: WindowVulkan) -> None:
