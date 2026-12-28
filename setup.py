@@ -12,20 +12,30 @@
 # ``tools/build_skia_dependencies.py`` put it.
 #
 # A wheel holds the Vulkan driver beside the extension that opens it, and
-# names no folder of the machine it was built on.
+# names no folder of the machine it was built on. Where an app takes no
+# library beside an extension (iOS) the driver is a framework the extension
+# is linked against, and the wheel has it in ``.frameworks``, where the
+# project that makes the app takes it from. Where the system has Vulkan
+# itself (Android) there is none to hold.
 #
 # What differs between platforms is in the ``PLATFORMS`` table and nowhere
 # else. A platform without a row is not built yet: it needs this row, its
 # file of ``vkgl/src`` (see vkgl_platform.h), its file that implements
 # ``_window_vulkan_implem.h``, and its rows in the two dependency scripts.
+#
+# iOS and Android are built from another machine, by cibuildwheel
+# (``cibuildwheel --platform ios``): Python then says it is the one that is
+# built for.
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
+import sysconfig
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,7 +61,7 @@ VKGL_SOURCES: tuple[str, ...] = (
     'vkgl_surface.cpp')
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Platform:
     #: The file of ``vkgl/src`` that holds the platform's own code.
     vkgl_source: str
@@ -62,6 +72,22 @@ class Platform:
     vkgl_static_libraries: tuple[str, ...]
     #: The files of that folder that have to be there.
     vkgl_needed: tuple[str, ...]
+    #: The frameworks it is linked against: each an xcframework of the
+    #: dependencies' ``Frameworks`` folder, which the wheel takes along
+    #: whole in ``.frameworks``. The slice is the one of the platform that
+    #: is built for, of the variant ``framework_variants`` names for what
+    #: Python's platform ends with (none: the devices).
+    vkgl_frameworks: tuple[str, ...] = ()
+    framework_platform: str = ''
+    framework_variants: tuple[tuple[str, str], ...] = ()
+    #: The dependencies' lib folder, under ``dist``. ``{arch}`` is what
+    #: Python's platform ends with (``ios-13.0-arm64-iphonesimulator``,
+    #: ``android-24-arm64_v8a``), by ``lib_archs`` where the folder is named
+    #: otherwise.
+    lib_dir: str = 'lib'
+    lib_archs: tuple[tuple[str, str], ...] = ()
+    #: What the link of every extension in C++ is given.
+    cxx_link_args: tuple[str, ...] = ()
     #: The link argument that says where the drivers are looked for; ``{}``
     #: is that folder. No Vulkan library is linked: the driver is opened
     #: when Kivy starts. Built in the source tree (``uv sync``), the folder
@@ -83,7 +109,8 @@ class Platform:
     #: The oldest system a build is for, whatever starts the build: the
     #: version, the compiler and linker argument that names it (``{}`` is
     #: the version), and the variable of the environment a wheel's tag is
-    #: made from. None where a platform has no such thing.
+    #: made from. None where a platform has no such thing; no argument
+    #: where the compiler takes the version from the variable.
     oldest_system: str | None
     oldest_system_arg: str | None
     oldest_system_variable: str | None
@@ -122,6 +149,42 @@ PLATFORMS: dict[str, Platform] = {
         oldest_system_arg='-mmacosx-version-min={}',
         oldest_system_variable='MACOSX_DEPLOYMENT_TARGET',
     ),
+    'ios': Platform(
+        vkgl_source='vkgl_platform_apple.cpp',
+        vkgl_libraries=('objc',),
+        vkgl_static_libraries=('libshaderc_combined.a',),
+        vkgl_needed=('libshaderc_combined.a',),
+        # MoltenVK is a framework of the app: an app for iOS takes no bare
+        # library.
+        vkgl_frameworks=('MoltenVK',),
+        framework_platform='ios',
+        framework_variants=(('iphonesimulator', 'simulator'),),
+        # By SDK: iphoneos or iphonesimulator.
+        lib_dir='lib/{arch}',
+        vkgl_rpath=None,
+        vkgl_beside='',
+        vkgl_shipped=(),
+        window_source='_window_vulkan_ios.m',
+        window_compile_args=('-fobjc-arc',),
+        window_link_args=(
+            '-framework', 'UIKit',
+            '-framework', 'QuartzCore',
+            '-framework', 'CoreGraphics',
+            '-framework', 'Foundation'),
+        skia_library='libskia.a',
+        skia_compile_args=(),
+        skia_link_args=(
+            '-framework', 'CoreFoundation',
+            '-framework', 'CoreGraphics',
+            '-framework', 'CoreText',
+            '-framework', 'ImageIO',
+            '-framework', 'MobileCoreServices',
+            '-framework', 'UIKit'),
+        # MoltenVK's own oldest iOS, and the one of Python's wheels.
+        oldest_system='13.0',
+        oldest_system_arg=None,
+        oldest_system_variable='IPHONEOS_DEPLOYMENT_TARGET',
+    ),
 }
 
 
@@ -141,15 +204,54 @@ def kivy_includes(kivy: Path) -> list[str]:
         str(kivy / 'include')]
 
 
-def dependencies(include_name: str, lib_name: str, *parts: str) -> tuple[
-        Path, Path]:
+def built_arch() -> str:
+    # What Python's platform ends with: what is built for.
+    return sysconfig.get_platform().rsplit('-', 1)[-1]
+
+
+def dependencies_root() -> Path:
+    return Path(os.environ.get(
+        'KIVY_DEPS_ROOT', ROOT / 'kivy-dependencies')) / 'dist'
+
+
+def lib_folder(platform: Platform) -> str:
+    # The dependencies' lib folder for what is built, under ``dist``.
+    arch = built_arch()
+    return platform.lib_dir.format(
+        arch=dict(platform.lib_archs).get(arch, arch))
+
+
+def xcframework(name: str) -> Path:
+    return (dependencies_root() / 'Frameworks' / (
+        name + '.xcframework')).resolve()
+
+
+def framework_folder(platform: Platform, name: str) -> Path:
+    # The folder of an xcframework that holds the framework for what is
+    # built: by what its Info.plist says, not by the folder's name.
+    root = xcframework(name)
+    need([root / 'Info.plist'], 'build_vulkan_dependencies.py')
+    variant = dict(platform.framework_variants).get(built_arch())
+    with open(root / 'Info.plist', 'rb') as fd:
+        slices = plistlib.load(fd)['AvailableLibraries']
+    for entry in slices:
+        if entry.get('SupportedPlatform') == platform.framework_platform \
+                and entry.get('SupportedPlatformVariant') == variant:
+            return root / entry['LibraryIdentifier']
+    sys.exit('error: {} has no framework for {}.'.format(
+        root, sysconfig.get_platform()))
+
+
+def dependencies(
+        platform: Platform, include_name: str, lib_name: str,
+        *parts: str) -> tuple[Path, Path]:
     # The include and lib folders: from the two variables, else under the
     # dependencies' root.
-    root = Path(os.environ.get(
-        'KIVY_DEPS_ROOT', ROOT / 'kivy-dependencies')) / 'dist'
+    root = dependencies_root()
     include = Path(os.environ.get(
         include_name, root.joinpath('include', *parts))).resolve()
-    lib = Path(os.environ.get(lib_name, root / 'lib')).resolve()
+    lib = Path(os.environ.get(
+        lib_name, root / lib_folder(platform))).resolve()
     return include, lib
 
 
@@ -168,15 +270,17 @@ def build_for_oldest_system(
     oldest = platform.oldest_system
     argument = platform.oldest_system_arg
     variable = platform.oldest_system_variable
-    if oldest is None or argument is None or variable is None:
+    if oldest is None or variable is None:
         return
     asked = os.environ.get(variable, '')
     if version(asked) > version(oldest):
         oldest = asked
-    for extension in built:
-        extension.extra_compile_args.append(argument.format(oldest))
-        extension.extra_link_args.append(argument.format(oldest))
-    # What setuptools tags the wheel with.
+    if argument is not None:
+        for extension in built:
+            extension.extra_compile_args.append(argument.format(oldest))
+            extension.extra_link_args.append(argument.format(oldest))
+    # What setuptools tags the wheel with, and what the compiler of a
+    # platform that is built for from another machine reads.
     os.environ[variable] = oldest
 
 
@@ -208,7 +312,7 @@ def extensions() -> list[Extension]:
     vkgl_include = '{}/vkgl/include'.format(PACKAGE)
 
     vulkan_include, vulkan_lib = dependencies(
-        'KIVY_VULKAN_INCLUDE_DIR', 'KIVY_VULKAN_LIB_DIR')
+        platform, 'KIVY_VULKAN_INCLUDE_DIR', 'KIVY_VULKAN_LIB_DIR')
     need([
         vulkan_include / 'vulkan' / 'vulkan.h',
         vulkan_include / 'volk' / 'volk.h',
@@ -217,7 +321,7 @@ def extensions() -> list[Extension]:
         'build_vulkan_dependencies.py')
 
     skia_include, skia_lib = dependencies(
-        'KIVY_SKIA_INCLUDE_DIR', 'KIVY_SKIA_LIB_DIR', 'skia')
+        platform, 'KIVY_SKIA_INCLUDE_DIR', 'KIVY_SKIA_LIB_DIR', 'skia')
     skia_library = skia_lib / platform.skia_library
     # The defines Skia was built with: its classes are laid out by them.
     skia_defines = skia_library.with_suffix('.defines')
@@ -249,8 +353,13 @@ def extensions() -> list[Extension]:
                 str(vulkan_lib / name)
                 for name in platform.vkgl_static_libraries],
             extra_compile_args=['-std=c++17'],
-            # Where its driver is looked for: BuildExtSideBySide adds it.
-            extra_link_args=[],
+            # Where its driver is looked for is added by BuildExtSideBySide.
+            extra_link_args=[
+                argument for name in platform.vkgl_frameworks
+                for argument in (
+                    '-F{}'.format(framework_folder(platform, name)),
+                    '-framework', name)
+            ] + list(platform.cxx_link_args),
         ),
         # Kivy's GL function table, pointed at the functions above. It has
         # Kivy's GL types and links no OpenGL.
@@ -297,7 +406,8 @@ def extensions() -> list[Extension]:
             define_macros=skia_macros,
             extra_compile_args=['-std=c++17'] + list(
                 platform.skia_compile_args),
-            extra_link_args=list(platform.skia_link_args),
+            extra_link_args=list(platform.skia_link_args) + list(
+                platform.cxx_link_args),
         ),
         # The instruction that hands a surface of Skia's to Python. It
         # has no Skia of its own: the surface comes from the extension
@@ -356,7 +466,7 @@ class BuildExtSideBySide(build_ext):
 
         platform = PLATFORMS[sys.platform]
         _, vulkan_lib = dependencies(
-            'KIVY_VULKAN_INCLUDE_DIR', 'KIVY_VULKAN_LIB_DIR')
+            platform, 'KIVY_VULKAN_INCLUDE_DIR', 'KIVY_VULKAN_LIB_DIR')
         # `uv sync` builds for the source tree without --inplace: setuptools
         # says so with editable_mode.
         in_tree = bool(self.inplace or self.editable_mode)
@@ -371,6 +481,14 @@ class BuildExtSideBySide(build_ext):
             beside = Path(self.get_ext_fullpath(VULKAN_CONTEXT)).parent
             for name in platform.vkgl_shipped:
                 shutil.copy2(vulkan_lib / name, beside / name)
+            # At the top of the wheel, for every package's frameworks.
+            frameworks = Path(self.build_lib) / '.frameworks'
+            for name in platform.vkgl_frameworks:
+                source = xcframework(name)
+                target = frameworks / source.name
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(source, target, symlinks=True)
 
 
 setup(ext_modules=cythonized(), cmdclass={'build_ext': BuildExtSideBySide})

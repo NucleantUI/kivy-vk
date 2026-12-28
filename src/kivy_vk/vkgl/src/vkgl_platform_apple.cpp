@@ -5,6 +5,10 @@
  * have no Vulkan loader, so the driver's library is opened here. A window's
  * surface is made on its CAMetalLayer.
  *
+ * On iOS MoltenVK is no library beside the extension: an app there takes no
+ * bare library, so it is a framework of the app, which the extension is
+ * linked against (setup.py).
+ *
  * Plain C++: the two things needed from Objective-C are runtime functions.
  */
 
@@ -12,6 +16,7 @@
 
 #include <cstdlib>
 
+#include <TargetConditionals.h>
 #include <dlfcn.h>
 
 extern "C" {
@@ -23,11 +28,19 @@ namespace vkgl {
 namespace platform {
 
 PFN_vkGetInstanceProcAddr loadDriver(const std::string &driver, std::string &error) {
+    std::string path = driver;
+#if TARGET_OS_IPHONE
+    /* The framework this extension is linked against, so it is open
+       already: asked for by the name it has, for its
+       vkGetInstanceProcAddr. Not by that symbol itself: the pointer volk
+       fills has the same name. */
+    if (driver.empty()) path = "@rpath/MoltenVK.framework/MoltenVK";
+#else
     /* By name, a driver is looked for where this extension's run paths
        say: beside the other libraries Kivy was built against. */
-    std::string path = driver;
     if (driver.empty()) path = "@rpath/libMoltenVK.dylib";
     else if (driver == "swiftshader") path = "@rpath/libvk_swiftshader.dylib";
+#endif
 
     void *library = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) {

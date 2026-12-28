@@ -62,8 +62,7 @@ cache-keys = [
     { file = "src/kivy_vk/vkgl/src/vkgl_[!g]*.h" },
     { file = "src/kivy_vk/vkgl/generate_gl_protos.py" },
     { file = "src/kivy_vk/skia/skia_implem.*" },
-    { file = "src/kivy_vk/core/window/_window_vulkan_implem.h" },
-    { file = "src/kivy_vk/core/window/_window_vulkan_*.m" },
+    { file = "src/kivy_vk/core/window/_window_vulkan_*.[chm]" },
     { env = "KIVY_DEPS_ROOT" },
     # Another build of Skia: tools/build_skia_dependencies.py writes this
     # file last.
@@ -77,6 +76,20 @@ cache-keys = [
 # macOS from this variable, and cibuildwheel sets an older one by itself.
 [tool.cibuildwheel.macos]
 environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
+
+# iOS: `cibuildwheel --platform ios`, once both scripts of tools/ have built
+# the dependencies with `--platform ios`. KIVY_WHEELS names the folder of the
+# Kivy wheels for iOS.
+[tool.cibuildwheel.ios]
+archs = ["arm64_iphoneos", "arm64_iphonesimulator", "x86_64_iphonesimulator"]
+# No tools besides the compiler are needed.
+xbuild-tools = []
+
+# Build requirements are installed for iOS: Kivy as its wheel for it, never
+# as a build of the Kivy on PyPI.
+[tool.cibuildwheel.ios.environment]
+PIP_FIND_LINKS = "$KIVY_WHEELS"
+PIP_ONLY_BINARY = "kivy"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

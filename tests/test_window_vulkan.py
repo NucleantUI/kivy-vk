@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import sys
 import time
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -42,6 +43,17 @@ LANDSCAPE = [956, 440]
 
 # SDL's scan code of the Android back key.
 SCANCODE_AC_BACK = 282
+
+# A phone's window is the size and at the place the system gives it, and has
+# no mouse, cursor or second window.
+desktop = pytest.mark.skipif(
+    sys.platform in ('ios', 'android'), reason='a desktop\'s window')
+
+# The key codes of iOS, for the same: USB usages, as SDL's scan codes.
+IOS_KEYS = {
+    'a': 4, 'c': 6, 'return': 40, 'escape': 41, 'f1': 58, 'left': 80,
+    'keypad1': 89, 'shift': 225, 'command': 227,
+}
 
 # Mac virtual key codes, for the made-up key events of the native window.
 MAC_KEYS = {
@@ -377,6 +389,7 @@ def test_pushed_text_and_close(window: WindowVulkan) -> None:
     assert EventLoop.quit is False
 
 
+@desktop
 def test_system_size_resizes_window_and_surface(window: WindowVulkan) -> None:
     win = window._win
     width, height = window.system_size
@@ -487,6 +500,92 @@ def test_native_keys(mac: WindowVulkan, window_vulkan: ModuleType) -> None:
     ups = [event[1:] for event in mac.recorder.named('on_key_up')]
     assert ups == [(97, 4), (97, 4), (304, 225), (99, 6), (309, 227)]
     assert mac.modifiers == []
+
+
+@pytest.fixture
+def ios(native: WindowVulkan) -> WindowVulkan:
+    from kivy.utils import platform
+    if platform != 'ios':
+        pytest.skip('the key codes of this test are those of iOS')
+    return native
+
+
+def test_native_keys_of_a_hardware_keyboard_on_ios(
+        ios: WindowVulkan, window_vulkan: ModuleType) -> None:
+    shift, command = window_vulkan.KMOD_LSHIFT, window_vulkan.KMOD_LGUI
+    send(ios,
+         ('keydown', 0, 0, IOS_KEYS['a'], 0, 'a'),
+         ('keyup', 0, 0, IOS_KEYS['a'], 0, 'a'),
+         ('keydown', 0, 0, IOS_KEYS['shift'], shift),
+         ('keydown', 0, 0, IOS_KEYS['a'], shift, 'a'),
+         ('keyup', 0, 0, IOS_KEYS['a'], shift, 'a'),
+         ('keyup', 0, 0, IOS_KEYS['shift'], 0),
+         ('keydown', 0, 0, IOS_KEYS['left'], 0),
+         ('keydown', 0, 0, IOS_KEYS['return'], 0, '\r'),
+         ('keydown', 0, 0, IOS_KEYS['escape'], 0),
+         ('keydown', 0, 0, IOS_KEYS['f1'], 0),
+         ('keydown', 0, 0, IOS_KEYS['keypad1'], 0, '1'),
+         ('keydown', 0, 0, IOS_KEYS['command'], command),
+         ('keydown', 0, 0, IOS_KEYS['c'], command, 'c'),
+         ('keyup', 0, 0, IOS_KEYS['c'], command, 'c'),
+         ('keyup', 0, 0, IOS_KEYS['command'], 0))
+    downs = [(key, scancode, sorted(modifiers)) for _, key, scancode, _,
+             modifiers in ios.recorder.named('on_key_down')]
+    assert downs == [
+        (97, 4, []),
+        (304, 225, ['shift']),
+        (97, 4, ['shift']),
+        (276, 80, []),
+        (13, 40, []),
+        (27, 41, []),
+        (282, 58, []),
+        (257, 89, []),
+        (309, 227, ['meta']),
+        (99, 6, ['meta']),
+    ]
+    ups = [event[1:] for event in ios.recorder.named('on_key_up')]
+    assert ups == [(97, 4), (97, 4), (304, 225), (99, 6), (309, 227)]
+    assert ios.modifiers == []
+
+
+def test_native_fingers_are_kivys_touches(native: WindowVulkan) -> None:
+    seen: list[tuple[str, float, float]] = []
+
+    def record(name: str) -> Callable[[WindowVulkan, MotionEvent], None]:
+        def handler(window: WindowVulkan, touch: MotionEvent) -> None:
+            seen.append((name, round(touch.sx, 3), round(touch.sy, 3)))
+        return handler
+
+    handlers = {name: record(name) for name in (
+        'on_touch_down', 'on_touch_move', 'on_touch_up')}
+    width, height = native._win.window_size
+    native.bind(**handlers)
+    try:
+        # One a frame: Kivy hands a frame's touches on at its end, each as
+        # it is by then.
+        send(native, ('fingerdown', width / 4, height / 4))
+        send(native, ('fingermove', width / 2, height / 2))
+        send(native, ('fingerup', width / 2, height / 2))
+    finally:
+        native.unbind(**handlers)
+    # Where on the window as a part of it, and Kivy's y goes up.
+    assert seen == [
+        ('on_touch_down', .25, .75),
+        ('on_touch_move', .5, .5),
+        ('on_touch_up', .5, .5),
+    ]
+
+
+def test_native_keyboard_height_is_kivys(native: WindowVulkan) -> None:
+    assert native.keyboard_height == 0
+    try:
+        send(native, ('keyboard', 0, 120))
+        assert native._win.get_keyboard_height() == 120
+        assert native.keyboard_height == 120 * native._density
+    finally:
+        native._win.test_event('keyboard', 0, 0)
+        turn(native)
+    assert native.keyboard_height == 0
 
 
 def test_native_text_input_only_while_keyboard_is_requested(
@@ -641,6 +740,7 @@ def test_native_screenshot_is_what_the_window_shows(
         turn(native)
 
 
+@desktop
 def test_native_cursor_names(native: WindowVulkan) -> None:
     assert native.set_system_cursor('hand') is True
     assert native.set_system_cursor('no such cursor') is False
@@ -947,7 +1047,12 @@ def test_native_wait_frame(native: WindowVulkan, display: ModuleType) -> None:
     assert .03 < waited < 1
 
     # What the system queued meanwhile is in the window's queue after.
-    storage.test_event('mousedown', 12, 13, 1)
+    made_up: Event = ('mousebuttondown', 12, 13, 1)
+    if not storage.test_event('mousedown', 12, 13, 1):
+        # A touch screen: a finger, where on the window as a part of it.
+        width, height = storage.window_size
+        storage.test_event('fingerdown', 12, 13)
+        made_up = ('fingerdown', 0, 12 / width, 13 / height, 1.)
     storage.test_event('frame', .25, .02)
     assert display.wait_frame(2) is not None
     events = []
@@ -955,7 +1060,7 @@ def test_native_wait_frame(native: WindowVulkan, display: ModuleType) -> None:
     while event is not False:
         events.append(event)
         event = storage.poll()
-    assert ('mousebuttondown', 12, 13, 1) in events
+    assert made_up in events
     native._mouse_buttons_down.clear()
 
     # None comes: the timeout, and no more.
@@ -987,6 +1092,7 @@ def test_native_clock_is_ticked_by_the_display(
     assert clock.frametime == frames[1][0] - frames[0][0]
 
 
+@desktop
 def test_native_refresh_during_a_live_resize_draws_a_frame(
         native: WindowVulkan, display: ModuleType) -> None:
     from kivy.clock import Clock
@@ -1038,6 +1144,7 @@ def test_native_frames_are_whole_after_the_swapchain_is_replaced(
         turn(native)
 
 
+@desktop
 def test_two_native_windows_keep_their_events_and_frames_apart(
         native: WindowVulkan) -> None:
     from kivy_vk.core.window._window_vulkan import _WindowVulkanStorage
@@ -1097,6 +1204,7 @@ def test_two_native_windows_keep_their_events_and_frames_apart(
         turn(native)
 
 
+@desktop
 def test_two_kivy_windows_side_by_side(
         window: WindowVulkan, window_vulkan: ModuleType) -> None:
     # A second WindowVulkan, whole: its own storage, canvas and events.

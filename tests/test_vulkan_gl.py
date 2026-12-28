@@ -261,6 +261,9 @@ def test_the_driver_asked_for_is_the_one_that_draws() -> None:
         assert ('SwiftShader' in name) == (driver == 'swiftshader'), name
 
 
+@pytest.mark.skipif(
+    sys.platform in ('ios', 'android'),
+    reason='an app there starts no process')
 @pytest.mark.parametrize('driver, reason', [
     ('/no/such/driver', 'the Vulkan driver could not be opened'),
     # A library, and not a Vulkan driver.
