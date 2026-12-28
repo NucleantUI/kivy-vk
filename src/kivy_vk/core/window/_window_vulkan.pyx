@@ -2,9 +2,10 @@ __all__ = ('_WindowVulkanStorage', 'DisplayFrames', 'frame_sync_active',
            'wait_frame', 'interrupt_frame_wait', 'frame_fileno', 'take_frame',
            'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
-           'clipboard_use_private')
+           'clipboard_use_private', 'host')
 
 from collections import deque
+from cpython.pycapsule cimport PyCapsule_New
 from libc.stdint cimport int32_t, int64_t, uintptr_t
 from libc.string cimport memset
 
@@ -39,6 +40,7 @@ cdef extern from "_window_vulkan_implem.h" nogil:
         KVW_EVENT_WINDOW_DISPLAY_CHANGED
         KVW_EVENT_WINDOW_PIXEL_SIZE_CHANGED
         KVW_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+        KVW_EVENT_WINDOW_SURFACE_CHANGED
         KVW_EVENT_MOUSE_MOTION
         KVW_EVENT_MOUSE_BUTTON_DOWN
         KVW_EVENT_MOUSE_BUTTON_UP
@@ -170,6 +172,22 @@ cdef extern from "_window_vulkan_implem.h" nogil:
     int kvw_window_test_event(
         kvw_window *window, const char *kind, double x, double y,
         int a, int b, const char *text)
+
+    const void *kvw_host_api()
+
+
+cdef const char *_HOST_NAME = 'kivy_vk.core.window._window_vulkan.host'
+
+
+cdef object _host_capsule():
+    # For PyCapsule_Import, by the app's host.
+    cdef const void *api = kvw_host_api()
+    if api == NULL:
+        return None
+    return PyCapsule_New(<void *>api, _HOST_NAME, NULL)
+
+
+host = _host_capsule()
 
 
 # The events that carry nothing but their name.
@@ -493,6 +511,15 @@ cdef class _WindowVulkanStorage:
             kvw_window_destroy(self._window)
             self._window = NULL
 
+    cdef _surface_changed(self):
+        # What the surface is shown in is another one, or none: what was
+        # drawn, and everything made to draw it with, stays.
+        if self.surface is None or self._window == NULL:
+            return
+        self.surface.set_window(
+            <uintptr_t>kvw_window_surface_handle(self._window))
+        self._sync_surface()
+
     cdef _sync_surface(self):
         # Bring the surface to the window's size in pixels.
         cdef kvw_metrics metrics
@@ -565,6 +592,11 @@ cdef class _WindowVulkanStorage:
                     self._window, &event):
                 return False
         try:
+            if event.type == KVW_EVENT_WINDOW_SURFACE_CHANGED:
+                # Nothing of Kivy's: the frame that is due comes with the
+                # event after.
+                self._surface_changed()
+                return None
             return _event_tuple(&event)
         finally:
             kvw_event_release(&event)

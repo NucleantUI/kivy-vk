@@ -19,6 +19,10 @@ PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
      'kivy_vk.core.clipboard.clipboard_vulkan', 'ClipboardVulkan'),
 )
 
+#: Where the system's clipboard is not the window's to ask (Android's is
+#: Java's): Kivy's own clipboard for the platform stays.
+NO_CLIPBOARD: tuple[str, ...] = ('android', )
+
 _installed: bool = False
 
 
@@ -42,6 +46,8 @@ def install() -> None:
             'of Kivy.')
 
     for category, name, module, classname in PROVIDERS:
+        if category == 'clipboard' and sys.platform in NO_CLIPBOARD:
+            continue
         register(category, name, module, classname)
 
     # The clock Kivy has made, paced by the display from here on.

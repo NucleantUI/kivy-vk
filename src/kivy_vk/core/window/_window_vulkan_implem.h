@@ -7,6 +7,8 @@
  *
  *   _window_vulkan_macos.m     AppKit: NSWindow, a CAMetalLayer-backed view
  *   _window_vulkan_ios.m       UIKit: UIWindow, a CAMetalLayer-backed view
+ *   _window_vulkan_android.c   the NDK: the Activity's ANativeWindow, handed
+ *                              over by the app's host
  *
  * A new platform is a new file (and its row in setup.py). What they share
  * is in _window_vulkan_queue.h.
@@ -65,6 +67,8 @@ typedef enum kvw_event_type {
     KVW_EVENT_WINDOW_DISPLAY_CHANGED,       /* a: display index */
     KVW_EVENT_WINDOW_PIXEL_SIZE_CHANGED,    /* same points, other pixels */
     KVW_EVENT_WINDOW_DISPLAY_SCALE_CHANGED,
+    KVW_EVENT_WINDOW_SURFACE_CHANGED,       /* kvw_window_surface_handle() is
+                                               another one, or none */
 
     KVW_EVENT_MOUSE_MOTION,                 /* x, y */
     KVW_EVENT_MOUSE_BUTTON_DOWN,            /* x, y; a: button (KVW_BUTTON_*) */
@@ -148,6 +152,13 @@ int kvw_key_modifiers(void);
 /* "light", "dark" or "unknown". */
 const char *kvw_system_theme(void);
 
+/* What the app's host calls, where the system gives an app its window
+   through one (Android: a const kvw_android_host *, see
+   _window_vulkan_android.h). NULL where the window takes everything from the
+   system itself. Valid for as long as the process lives; needs no
+   kvw_init(). */
+const void *kvw_host_api(void);
+
 /* MARK: - Window */
 
 typedef enum kvw_window_state {
@@ -194,11 +205,15 @@ void kvw_window_set_resize_callback(kvw_window *window, kvw_resize_callback call
 int kvw_window_poll_event(kvw_window *window, kvw_event *event);
 
 /* What the Vulkan surface is made on (vkgl_surface_create's
-   native_handle): a CAMetalLayer on Apple. Valid until the window is
-   destroyed. */
+   native_handle): a CAMetalLayer on Apple, valid until the window is
+   destroyed. On Android an ANativeWindow, which comes and goes while the
+   window stays: NULL while there is none, and
+   KVW_EVENT_WINDOW_SURFACE_CHANGED each time it is another one; the one
+   before is valid until that event is read. */
 void *kvw_window_surface_handle(kvw_window *window);
 
-/* The system's own window object (an NSWindow on macOS). */
+/* The system's own window object (an NSWindow on macOS, a UIWindow on iOS,
+   the ANativeWindow or NULL on Android). */
 void *kvw_window_native(kvw_window *window);
 
 void kvw_window_metrics(kvw_window *window, kvw_metrics *metrics);
@@ -326,7 +341,11 @@ int kvw_take_frame(kvw_frame *frame);
    of the window's display; x: its period in seconds, y: how long from now
    it comes, 0 for at once), "fingerdown", "fingermove", "fingerup" (x, y:
    where on the window; a: which finger), "keyboard" (y: how high the
-   system's keyboard stands over the window's bottom, 0 for put away).
+   system's keyboard stands over the window's bottom, 0 for put away),
+   "surface" (Android: x, y: the size of a place to draw in that is the
+   window's own and shown nowhere, as if the app's host had given it; 0 for
+   none), "activity" (Android: a: what happens to the Activity,
+   KVW_ANDROID_*).
    0 if not supported. */
 int kvw_window_test_event(kvw_window *window, const char *kind, double x, double y, int a, int b, const char *text);
 

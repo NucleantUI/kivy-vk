@@ -708,6 +708,11 @@ int kvw_key_modifiers(void) {
     return g_mods;
 }
 
+/* The window takes everything from the system itself. */
+const void *kvw_host_api(void) {
+    return NULL;
+}
+
 const char *kvw_system_theme(void) {
     @autoreleasepool {
         if (!NSThread.isMainThread) return "unknown";

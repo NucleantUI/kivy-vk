@@ -842,8 +842,11 @@ class WindowVulkan(WindowBase):
 
         while True:
             event = self._win.poll()
-            if not event:
+            if event is False:
                 self._win.wait_event()
+                continue
+            if event is None:
+                # One that is nothing of Kivy's; more may be waiting.
                 continue
 
             action = event[0]

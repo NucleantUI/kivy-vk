@@ -23,8 +23,9 @@ __all__ = ('_WindowVulkanStorage', 'DisplayFrames', 'frame_sync_active',
            'wait_frame', 'interrupt_frame_wait', 'frame_fileno', 'take_frame',
            'clipboard_has_text',
            'clipboard_get_text', 'clipboard_set_text',
-           'clipboard_use_private')
+           'clipboard_use_private', 'host')
 
+from types import CapsuleType
 from typing import Literal, Protocol
 
 from kivy.core.window import Keyboard
@@ -115,6 +116,21 @@ def clipboard_use_private(private: bool) -> None:
     '''For tests: use a clipboard of this process's own in place of the
     system's, so that a test run does not throw away what the user copied.
     '''
+
+
+host: CapsuleType | None
+'''What the app's host calls, where the system gives an app its window
+through one, else None.
+
+On Android it holds a ``const kvw_android_host *``
+(``_window_vulkan_android.h``, which is in the package beside this module):
+the app's place to draw in, its touches and keys and what happens to its
+Activity are Java's to say, and whoever runs Python in the app hands them
+on. From C::
+
+    const kvw_android_host *host = PyCapsule_Import(
+        "kivy_vk.core.window._window_vulkan.host", 0);
+'''
 
 
 class _WindowVulkanStorage:

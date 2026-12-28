@@ -1004,6 +1004,11 @@ int kvw_key_modifiers(void) {
     return kvw_mods([NSEvent modifierFlags]);
 }
 
+/* The window takes everything from the system itself. */
+const void *kvw_host_api(void) {
+    return NULL;
+}
+
 const char *kvw_system_theme(void) {
     @autoreleasepool {
         if (!NSApp) return "unknown";

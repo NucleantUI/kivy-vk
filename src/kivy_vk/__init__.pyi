@@ -26,6 +26,7 @@ the GL functions    :mod:`kivy_vk.graphics.cgl_vulkan`, set by the
                     window
 text                :class:`~kivy_vk.core.text.text_skia.LabelSkia`
 the clipboard       :class:`~kivy_vk.core.clipboard.clipboard_vulkan.ClipboardVulkan`
+                    (not on Android, where Kivy's own stays)
 images              :class:`~kivy_vk.core.image.img_skia.ImageLoaderSkia`,
                     asked before Kivy's loaders
 the clock           the one Kivy made, paced by the display
