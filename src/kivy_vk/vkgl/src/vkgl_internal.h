@@ -517,6 +517,9 @@ struct vkgl_surface {
     bool vsync = true;
     /* Make a new swapchain before the next present. */
     bool swapchainStale = false;
+    /* The display is turned, and the system turns what it is handed (see
+       makeSwapchain). */
+    bool turnedBySystem = false;
 
     /* For tests, see vkgl_surface_capture_next_present. */
     bool swapchainReadable = false; /* its images can be copied from */
@@ -707,6 +710,9 @@ struct Context {
     /* vkgl_surface.cpp */
     Surface *createSurface(void *nativeHandle, int width, int height);
     bool resizeSurface(Surface &surface, int width, int height);
+    bool setSurfaceWindow(Surface &surface, void *nativeHandle);
+    bool attachWindow(Surface &surface, void *nativeHandle);
+    void detachWindow(Surface &surface);
     void makeCurrent(Surface *surface);
     bool present(Surface &surface);
     void destroySurface(Surface *surface);

@@ -53,9 +53,10 @@ class VulkanSurface:
             Size in pixels.
         `native_handle`: int, defaults to 0
             Address of what the platform makes a Vulkan surface on: the
-            window's ``CAMetalLayer`` on macOS and iOS. Without one the
-            surface is offscreen: :meth:`present` finishes the frame and
-            shows nothing.
+            window's ``CAMetalLayer`` on macOS and iOS, its
+            ``ANativeWindow`` on Android. Without one the surface is
+            offscreen: :meth:`present` finishes the frame and shows
+            nothing.
 
     The first surface created becomes the current one.
     '''
@@ -77,6 +78,15 @@ class VulkanSurface:
 
     def resize(self, width: int, height: int) -> None:
         '''Change the size, in pixels. What was drawn is lost.'''
+
+    def set_window(self, native_handle: int = ...) -> None:
+        '''Show the surface in another window, or with 0 in none. What was
+        drawn stays.
+
+        For a window the system takes away and gives back, as Android does
+        whenever the app is not in front: also when the one given back is at
+        the address the one before was at.
+        '''
 
     def present(self) -> bool:
         '''End the frame: submit what was drawn and, with a window, show it.

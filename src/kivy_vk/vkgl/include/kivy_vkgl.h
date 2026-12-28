@@ -68,6 +68,7 @@ typedef struct vkgl_surface vkgl_surface;
    from:
 
      macOS, iOS    the window's CAMetalLayer *
+     Android       the window's ANativeWindow *
 
    Sizes are in pixels. NULL on failure. */
 vkgl_surface *vkgl_surface_create(void *native_handle, int width, int height);
@@ -75,6 +76,13 @@ vkgl_surface *vkgl_surface_create(void *native_handle, int width, int height);
 /* New size for framebuffer 0 (its content is lost) and, with a window, the
    swapchain. 1 on success. */
 int vkgl_surface_resize(vkgl_surface *surface, int width, int height);
+
+/* Another window to show the surface in, or none (NULL): framebuffer 0 and
+   what is in it stay. For a window the system takes away and gives back
+   (Android, whenever the app is not in front), also when the one given back
+   has the handle the one before had. 1 on success; on failure 0, and the
+   surface is shown nowhere. */
+int vkgl_surface_set_window(vkgl_surface *surface, void *native_handle);
 
 /* Makes `surface` framebuffer 0 for the GL calls that follow. */
 void vkgl_surface_make_current(vkgl_surface *surface);

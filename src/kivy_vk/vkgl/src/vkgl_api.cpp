@@ -894,6 +894,11 @@ int vkgl_surface_resize(vkgl_surface *surface, int width, int height) {
     return g_context->resizeSurface(*surface, width, height) ? 1 : 0;
 }
 
+int vkgl_surface_set_window(vkgl_surface *surface, void *native_handle) {
+    if (!g_context || !surface) return 0;
+    return g_context->setSurfaceWindow(*surface, native_handle) ? 1 : 0;
+}
+
 void vkgl_surface_make_current(vkgl_surface *surface) {
     if (g_context) g_context->makeCurrent(surface);
 }

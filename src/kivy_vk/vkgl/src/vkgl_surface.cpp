@@ -20,6 +20,10 @@
  * The swapchain is made again when the size changes, when vsync changes, and
  * when acquire or present say it is out of date. While the window has no
  * area (minimized) there is none, and frames are submitted but not shown.
+ *
+ * The window can go and another one come while framebuffer 0 stays (Android
+ * takes an app's window away whenever the app is not in front): see
+ * setSurfaceWindow.
  */
 
 #include "vkgl_internal.h"
@@ -73,38 +77,68 @@ Surface *Context::createSurface(void *nativeHandle, int width, int height) {
     created->viewport[2] = created->scissorBox[2] = created->width;
     created->viewport[3] = created->scissorBox[3] = created->height;
 
-    if (nativeHandle) {
-        if (!device.hasSwapchain) {
-            setLastError("this Vulkan device cannot present to a window");
-            retireSurfaceImages(*created);
-            return nullptr;
-        }
-        created->nativeHandle = nativeHandle;
-        VkBool32 supported = VK_FALSE;
-        VkSemaphoreCreateInfo semaphoreInfo{};
-        semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        const bool ok =
-            platform::createSurface(device.instance, nativeHandle, &created->vkSurface) == VK_SUCCESS &&
-            vkGetPhysicalDeviceSurfaceSupportKHR(
-                device.physicalDevice, device.queueFamilyIndex, created->vkSurface, &supported) == VK_SUCCESS &&
-            supported &&
-            vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &created->acquireSemaphore) == VK_SUCCESS &&
-            vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &created->renderSemaphore) == VK_SUCCESS;
-        if (!ok) {
-            setLastError("could not create a Vulkan surface for the window");
-            Surface *failed = created.release();
-            surfaces.push_back(failed);
-            destroySurface(failed);
-            return nullptr;
-        }
-        /* May fail for now (a window with no area yet): present tries again. */
-        created->swapchainStale = !makeSwapchain(*created);
+    if (nativeHandle && !attachWindow(*created, nativeHandle)) {
+        retireSurfaceImages(*created);
+        return nullptr;
     }
 
     Surface *result = created.release();
     surfaces.push_back(result);
     if (!surface) makeCurrent(result);
     return result;
+}
+
+/* What showing framebuffer 0 in a window needs: the window's Vulkan surface,
+   the semaphores of a present and a swapchain. false, with nothing of it
+   left, when the device cannot show anything in this window. */
+bool Context::attachWindow(Surface &target, void *nativeHandle) {
+    if (!device.hasSwapchain) {
+        setLastError("this Vulkan device cannot present to a window");
+        return false;
+    }
+    target.nativeHandle = nativeHandle;
+    VkBool32 supported = VK_FALSE;
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    const bool ok =
+        platform::createSurface(device.instance, nativeHandle, &target.vkSurface) == VK_SUCCESS &&
+        vkGetPhysicalDeviceSurfaceSupportKHR(
+            device.physicalDevice, device.queueFamilyIndex, target.vkSurface, &supported) == VK_SUCCESS &&
+        supported &&
+        vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &target.acquireSemaphore) == VK_SUCCESS &&
+        vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &target.renderSemaphore) == VK_SUCCESS;
+    if (!ok) {
+        setLastError("could not create a Vulkan surface for the window");
+        detachWindow(target);
+        return false;
+    }
+    /* May fail for now (a window with no area yet): present tries again. */
+    target.swapchainStale = !makeSwapchain(target);
+    return true;
+}
+
+/* The other way: framebuffer 0 is left, shown nowhere. */
+void Context::detachWindow(Surface &target) {
+    destroySwapchain(target);
+    if (target.acquireSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target.acquireSemaphore, nullptr);
+    if (target.renderSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target.renderSemaphore, nullptr);
+    if (target.vkSurface != VK_NULL_HANDLE) vkDestroySurfaceKHR(device.instance, target.vkSurface, nullptr);
+    target.acquireSemaphore = VK_NULL_HANDLE;
+    target.renderSemaphore = VK_NULL_HANDLE;
+    target.vkSurface = VK_NULL_HANDLE;
+    target.nativeHandle = nullptr;
+    target.swapchainStale = false;
+}
+
+/* Another window for the surface, or none (nullptr). Always from nothing,
+   also for the handle it has: a window that went and came back can be at
+   the address it was at. */
+bool Context::setSurfaceWindow(Surface &target, void *nativeHandle) {
+    platform::Scope scope;
+    /* A swapchain image is only written in present, which waits for what it
+       submits: nothing recorded now is for the one that goes. */
+    detachWindow(target);
+    return !nativeHandle || attachWindow(target, nativeHandle);
 }
 
 bool Context::resizeSurface(Surface &target, int width, int height) {
@@ -151,10 +185,7 @@ void Context::destroySurface(Surface *target) {
     retireSurfaceImages(*target);
     /* Everything recorded is done with before the swapchain goes. */
     frame.submit();
-    destroySwapchain(*target);
-    if (target->acquireSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target->acquireSemaphore, nullptr);
-    if (target->renderSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target->renderSemaphore, nullptr);
-    if (target->vkSurface != VK_NULL_HANDLE) vkDestroySurfaceKHR(device.instance, target->vkSurface, nullptr);
+    detachWindow(*target);
     delete target;
 }
 
@@ -265,7 +296,12 @@ bool Context::makeSwapchain(Surface &target) {
     info.imageArrayLayers = 1;
     info.imageUsage = usage;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    info.preTransform = capabilities.currentTransform;
+    /* Framebuffer 0 is upright. Where the display is turned against the way
+       it was built (Android: currentTransform says how), the system turns
+       the image; handing it over turned already would be drawing it turned. */
+    target.turnedBySystem = capabilities.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
+                            (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0;
+    info.preTransform = target.turnedBySystem ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform;
     info.compositeAlpha = alpha;
     info.presentMode = presentMode;
     info.clipped = VK_TRUE;
@@ -323,8 +359,10 @@ bool Context::present(Surface &target) {
         const VkResult result = vkAcquireNextImageKHR(
             device.device, target.swapchain, UINT64_MAX, target.acquireSemaphore, VK_NULL_HANDLE, &imageIndex);
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
-            /* Suboptimal still shows; a new swapchain comes next frame. */
-            if (result == VK_SUBOPTIMAL_KHR) target.swapchainStale = true;
+            /* Suboptimal still shows; a new swapchain comes next frame. Not
+               when it is the turning left to the system that is called so:
+               every frame of every swapchain would be. */
+            if (result == VK_SUBOPTIMAL_KHR && !target.turnedBySystem) target.swapchainStale = true;
             acquired = true;
         } else if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             target.swapchainStale = true;
@@ -429,9 +467,9 @@ bool Context::present(Surface &target) {
     info.pSwapchains = &target.swapchain;
     info.pImageIndices = &imageIndex;
     const VkResult result = vkQueuePresentKHR(device.queue, &info);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || (result == VK_SUBOPTIMAL_KHR && !target.turnedBySystem)) {
         target.swapchainStale = true;
-    } else if (result != VK_SUCCESS) {
+    } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         std::fprintf(stderr, "kivy_vkgl: vkQueuePresentKHR failed (%d)\n", (int)result);
         return false;
     }

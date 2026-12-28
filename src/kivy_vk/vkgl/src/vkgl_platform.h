@@ -6,11 +6,12 @@
  * platform being built:
  *
  *   vkgl_platform_apple.cpp    macOS and iOS: MoltenVK, a CAMetalLayer
+ *   vkgl_platform_android.cpp  Android: its own Vulkan, an ANativeWindow
  *
  * A new platform is a new file (where its Vulkan drivers are, a Win32,
- * Wayland, X11 or Android surface and, usually, nothing for the other
- * three), its surface's part of the Vulkan headers below, its row in
- * setup.py and its row in tools/build_vulkan_dependencies.py.
+ * Wayland or X11 surface and, usually, nothing for the other three), its
+ * surface's part of the Vulkan headers below, its row in setup.py and its
+ * row in tools/build_vulkan_dependencies.py.
  */
 
 #ifndef VKGL_PLATFORM_H
@@ -22,6 +23,8 @@
 /* The part of the Vulkan headers that is the platform's own. */
 #if defined(__APPLE__)
 #define VK_USE_PLATFORM_METAL_EXT 1
+#elif defined(__ANDROID__)
+#define VK_USE_PLATFORM_ANDROID_KHR 1
 #endif
 
 /* Vulkan, through volk: no Vulkan library is linked. Every vk* function is
@@ -38,7 +41,8 @@ namespace platform {
    vkGetInstanceProcAddr, which every other function is asked from. `driver`
    is what KIVY_VULKAN_DRIVER says:
 
-     ""              the platform's own (MoltenVK on Apple)
+     ""              the platform's own (MoltenVK on Apple, the system's
+                     on Android)
      "swiftshader"   SwiftShader: Vulkan on the CPU, where there is no GPU
      anything else   the path of a Vulkan library
 
@@ -56,7 +60,7 @@ const char *surfaceExtension();
 void layerSettings(std::vector<VkLayerSettingEXT> &settings);
 
 /* A surface on the window's native handle: what vkgl_surface_create was
-   given (a CAMetalLayer on Apple). */
+   given (a CAMetalLayer on Apple, an ANativeWindow on Android). */
 VkResult createSurface(VkInstance instance, void *nativeHandle, VkSurfaceKHR *surface);
 
 /* Called around each group of Vulkan calls that may leave platform

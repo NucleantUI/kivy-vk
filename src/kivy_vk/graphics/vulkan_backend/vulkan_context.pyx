@@ -163,6 +163,19 @@ cdef class VulkanSurface:
         self._width = max(1, width)
         self._height = max(1, height)
 
+    def set_window(self, native_handle=0):
+        cdef void *handle = <void *><uintptr_t>native_handle
+        if self._surface == NULL:
+            return
+        self._has_window = False
+        if not vkgl.vkgl_surface_set_window(
+                <vkgl.vkgl_surface *>self._surface, handle):
+            raise RuntimeError(
+                'Vulkan: could not show the surface in the window: '
+                '{}'.format(
+                    vkgl.vkgl_last_error().decode('utf-8', 'replace')))
+        self._has_window = handle != NULL
+
     def present(self):
         cdef int shown
         if self._surface == NULL:
