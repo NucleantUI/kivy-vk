@@ -257,8 +257,12 @@ def test_the_driver_asked_for_is_the_one_that_draws() -> None:
     driver = os.environ.get('KIVY_VULKAN_DRIVER', '')
     name = vulkan_context.device_name()
     assert name
-    if driver in ('', 'swiftshader'):
-        assert ('SwiftShader' in name) == (driver == 'swiftshader'), name
+    if driver == 'swiftshader':
+        assert 'SwiftShader' in name, name
+    elif driver == '' and sys.platform != 'android':
+        # The platform's own. (Android's is whatever the system has: on an
+        # emulator without a GPU that is SwiftShader too.)
+        assert 'SwiftShader' not in name, name
 
 
 @pytest.mark.skipif(

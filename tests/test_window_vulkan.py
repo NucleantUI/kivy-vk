@@ -55,6 +55,15 @@ IOS_KEYS = {
     'keypad1': 89, 'shift': 225, 'command': 227,
 }
 
+# And Android's: the key codes of its KeyEvent.
+ANDROID_KEYS = {
+    'back': 4, 'left': 21, 'a': 29, 'c': 31, 'shift': 59, 'return': 66,
+    'escape': 111, 'command': 117, 'f1': 131, 'keypad1': 145,
+}
+
+# What happens to an Android app's Activity (KVW_ANDROID_*).
+ANDROID_RESUMED, ANDROID_PAUSED = 1, 2
+
 # Mac virtual key codes, for the made-up key events of the native window.
 MAC_KEYS = {
     'a': 0, 'c': 8, 'e': 14, 'return': 36, 'space': 49, 'backspace': 51,
@@ -298,6 +307,11 @@ def window(window_vulkan: ModuleType) -> Iterator[WindowVulkan]:
     from kivy.core.window import Window
     assert isinstance(Window, window_vulkan.WindowVulkan)
     EventLoop.ensure_window()
+    if sys.platform == 'android' and not Window._win.get_native_handle():
+        # A place to draw in comes from the app's Activity, and a test app
+        # gives none: one of the test's own, shown nowhere.
+        Window._win.test_event('surface', *PORTRAIT)
+        turn(Window, 10)
     # Other tests leave the window turned, or with a density of their own.
     old_rotation, old_density = Window.rotation, Window._density
     Window.rotation = 0
@@ -546,6 +560,147 @@ def test_native_keys_of_a_hardware_keyboard_on_ios(
     ups = [event[1:] for event in ios.recorder.named('on_key_up')]
     assert ups == [(97, 4), (97, 4), (304, 225), (99, 6), (309, 227)]
     assert ios.modifiers == []
+
+
+@pytest.fixture
+def android(native: WindowVulkan) -> WindowVulkan:
+    from kivy.utils import platform
+    if platform != 'android':
+        pytest.skip('this test is about the window of Android')
+    return native
+
+
+def test_native_keys_of_android(
+        android: WindowVulkan, window_vulkan: ModuleType) -> None:
+    shift, command = window_vulkan.KMOD_LSHIFT, window_vulkan.KMOD_LGUI
+    send(android,
+         ('keydown', 0, 0, ANDROID_KEYS['a'], 0, 'a'),
+         ('keyup', 0, 0, ANDROID_KEYS['a'], 0, 'a'),
+         ('keydown', 0, 0, ANDROID_KEYS['shift'], shift),
+         ('keydown', 0, 0, ANDROID_KEYS['a'], shift, 'a'),
+         ('keyup', 0, 0, ANDROID_KEYS['a'], shift, 'a'),
+         ('keyup', 0, 0, ANDROID_KEYS['shift'], 0),
+         ('keydown', 0, 0, ANDROID_KEYS['left'], 0),
+         ('keydown', 0, 0, ANDROID_KEYS['return'], 0),
+         ('keydown', 0, 0, ANDROID_KEYS['escape'], 0),
+         ('keydown', 0, 0, ANDROID_KEYS['f1'], 0),
+         ('keydown', 0, 0, ANDROID_KEYS['keypad1'], 0, '1'),
+         ('keydown', 0, 0, ANDROID_KEYS['command'], command),
+         ('keydown', 0, 0, ANDROID_KEYS['c'], command, 'c'),
+         ('keyup', 0, 0, ANDROID_KEYS['c'], command, 'c'),
+         ('keyup', 0, 0, ANDROID_KEYS['command'], 0),
+         # The back button is Kivy's escape.
+         ('keydown', 0, 0, ANDROID_KEYS['back'], 0),
+         ('keyup', 0, 0, ANDROID_KEYS['back'], 0))
+    downs = [(key, scancode, sorted(modifiers)) for _, key, scancode, _,
+             modifiers in android.recorder.named('on_key_down')]
+    assert downs == [
+        (97, 4, []),
+        (304, 225, ['shift']),
+        (97, 4, ['shift']),
+        (276, 80, []),
+        (13, 40, []),
+        (27, 41, []),
+        (282, 58, []),
+        (257, 89, []),
+        (309, 227, ['meta']),
+        (99, 6, ['meta']),
+        (27, SCANCODE_AC_BACK, []),
+    ]
+    ups = [event[1:] for event in android.recorder.named('on_key_up')]
+    assert ups == [
+        (97, 4), (97, 4), (304, 225), (99, 6), (309, 227),
+        (27, SCANCODE_AC_BACK)]
+    assert android.modifiers == []
+    # Nothing was typed: the keyboard was not asked for.
+    assert android.recorder.named('on_textinput') == []
+
+
+def test_native_text_of_the_keyboard_on_android(
+        android: WindowVulkan) -> None:
+    from kivy.uix.widget import Widget
+
+    def closed() -> None:
+        pass
+
+    keyboard = android.request_keyboard(closed, Widget(), 'text')
+    try:
+        turn(android)
+        assert android._win.is_keyboard_shown()
+        del android.recorder.events[:]
+        # What the system's keyboard commits comes with no key of its own;
+        # a new line is the return key.
+        send(android,
+             ('keydown', 0, 0, ANDROID_KEYS['a'], 0, 'a'),
+             ('keyup', 0, 0, ANDROID_KEYS['a'], 0, 'a'),
+             ('keydown', 0, 0, 0, 0, 'h\u00e9 \u65e5\n'))
+        assert android.recorder.named('on_textinput') == [
+            ('on_textinput', 'a'), ('on_textinput', 'h\u00e9 \u65e5')]
+        assert [event[1:3] for event in android.recorder.named(
+            'on_key_down')] == [(97, 4), (13, 40)]
+
+        # Up, then put away by the user: no longer asked for.
+        send(android, ('keyboard', 0, 300))
+        assert android._win.is_keyboard_shown()
+        send(android, ('keyboard', 0, 0))
+        assert not android._win.is_keyboard_shown()
+    finally:
+        keyboard.release()
+        turn(android)
+    assert not android._win.is_keyboard_shown()
+
+
+def test_native_place_to_draw_in_goes_and_comes_back_on_android(
+        android: WindowVulkan) -> None:
+    # Android takes an app's place to draw in away whenever the app is not
+    # in front, and gives it another when it is again. The window, its
+    # surface and everything drawn with stay.
+    from kivy.graphics import Color, Rectangle
+    storage = android._win
+    surface = storage.surface
+    width, height = storage.window_size
+    assert surface.has_window
+    instructions = [
+        Color(0, 0, 1, 1), Rectangle(pos=(0, 0), size=(4000, 4000))]
+    for instruction in instructions:
+        android.canvas.add(instruction)
+    try:
+        # In the order the Activity says it: paused, the place gone, resumed,
+        # another place, of another size.
+        storage.test_event('activity', a=ANDROID_PAUSED)
+        storage.test_event('surface', 0, 0)
+        storage.test_event('activity', a=ANDROID_RESUMED)
+        turn(android)
+        assert storage.surface is surface
+        assert not surface.has_window
+        assert not storage.get_native_handle()
+        # A frame meanwhile is drawn, and shown nowhere.
+        android.canvas.ask_update()
+        turn(android)
+
+        storage.test_event('surface', height, width)
+        turn(android, 10)
+        assert surface.has_window
+        assert storage.get_native_handle()
+        assert tuple(storage.window_size) == (height, width)
+        assert tuple(android.size) == (height, width)
+        assert tuple(surface.size) == (height, width)
+
+        surface.capture_next_present()
+        android.canvas.ask_update()
+        turn(android)
+        shown = surface.captured()
+        if shown is not None:
+            assert shown[:2] == (height, width)
+            assert tuple(shown[2][:3]) == (0, 0, 255)
+            assert tuple(shown[2][-4:-1]) == (0, 0, 255)
+    finally:
+        for instruction in instructions:
+            android.canvas.remove(instruction)
+        storage.test_event('surface', width, height)
+        android.canvas.ask_update()
+        turn(android, 10)
+    assert tuple(android.size) == (width, height)
 
 
 def test_native_fingers_are_kivys_touches(native: WindowVulkan) -> None:

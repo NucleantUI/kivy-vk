@@ -55,12 +55,71 @@ def ios_module() -> ModuleType:
     return module
 
 
+def jnius_module() -> ModuleType:
+    # The module named jnius that Kivy's metrics ask on Android, for what
+    # the app's Java says of the display. A test app has neither: a display
+    # of one pixel a point, as the window of the tests is.
+    module = ModuleType('jnius')
+
+    class DisplayMetrics:
+        scaledDensity: float = 1.
+
+    class Hardware:
+        metrics: DisplayMetrics = DisplayMetrics()
+
+        @staticmethod
+        def getDPI() -> float:
+            return 160.
+
+    class Configuration:
+        fontScale: float = 1.
+
+    class Resources:
+        def getConfiguration(self) -> Configuration:
+            return Configuration()
+
+    class Activity:
+        def getResources(self) -> Resources:
+            return Resources()
+
+    class PythonActivity:
+        mActivity: Activity = Activity()
+
+    classes: dict[str, type] = {
+        'org.renpy.android.Hardware': Hardware,
+        'org.kivy.android.PythonActivity': PythonActivity,
+    }
+
+    def autoclass(name: str) -> type:
+        return classes[name]
+
+    module.autoclass = autoclass
+    return module
+
+
+def android_module() -> ModuleType:
+    # The module named android that Kivy asks for the app's Activity when
+    # the back button was pressed and nothing took it: the app then goes to
+    # the background. A test app has none, and stays where it is.
+    module = ModuleType('android')
+
+    class Activity:
+        def moveTaskToBack(self, non_root: bool) -> bool:
+            return True
+
+    module.mActivity = Activity()
+    return module
+
+
 # What the launcher of an app for a phone says, and a test app does not:
 # Kivy knows from it what it runs on.
 if sys.platform in ('ios', 'android'):
     os.environ.setdefault('KIVY_BUILD', sys.platform)
 if sys.platform == 'ios':
     sys.modules.setdefault('ios', ios_module())
+if sys.platform == 'android':
+    sys.modules.setdefault('jnius', jnius_module())
+    sys.modules.setdefault('android', android_module())
 
 # Before anything else of Kivy: it hands Kivy the window, the text, the
 # images and the clock.

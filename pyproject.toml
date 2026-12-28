@@ -31,7 +31,13 @@ namespaces = false
 include-package-data = false
 
 [tool.setuptools.package-data]
-kivy_vk = ["**/*.pyi", "**/*.pxd", "vkgl/include/*.h"]
+kivy_vk = [
+    "**/*.pyi",
+    "**/*.pxd",
+    "vkgl/include/*.h",
+    # What an app's host on Android is compiled against.
+    "core/window/_window_vulkan_android.h",
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -90,6 +96,27 @@ xbuild-tools = []
 [tool.cibuildwheel.ios.environment]
 PIP_FIND_LINKS = "$KIVY_WHEELS"
 PIP_ONLY_BINARY = "kivy"
+
+# Android: `cibuildwheel --platform android` with ANDROID_HOME set, once both
+# scripts of tools/ have built the dependencies with `--platform android`.
+# KIVY_WHEELS names the folder of the Kivy wheels, for Android and for the
+# machine that builds.
+[tool.cibuildwheel.android]
+archs = ["arm64_v8a", "x86_64"]
+
+# Build requirements are installed for the machine that builds: Kivy as its
+# wheel for that, never as a build of the Kivy on PyPI.
+[tool.cibuildwheel.android.environment]
+PIP_FIND_LINKS = "$KIVY_WHEELS"
+PIP_ONLY_BINARY = "kivy"
+
+# What Kivy was built with is then taken from its wheel for Android.
+[tool.cibuildwheel.android.xbuild-files]
+kivy = [
+    "kivy/include/config.h",
+    "kivy/include/config.pxi",
+    "kivy/setupconfig.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

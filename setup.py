@@ -185,6 +185,36 @@ PLATFORMS: dict[str, Platform] = {
         oldest_system_arg=None,
         oldest_system_variable='IPHONEOS_DEPLOYMENT_TARGET',
     ),
+    'android': Platform(
+        vkgl_source='vkgl_platform_android.cpp',
+        vkgl_libraries=(),
+        vkgl_static_libraries=('libshaderc_combined.a',),
+        vkgl_needed=('libshaderc_combined.a',),
+        # By ABI, as Android's own tools name the folders.
+        lib_dir='libs/{arch}',
+        lib_archs=(('arm64_v8a', 'arm64-v8a'),),
+        # The C++ library inside each extension: a wheel then holds nothing
+        # but its extensions, and needs none of an app. Without what a
+        # debugger reads: the NDK compiles everything with it, and an
+        # extension is not stripped on its way into an app.
+        cxx_link_args=('-static-libstdc++', '-Wl,--strip-debug'),
+        # The system has Vulkan: no driver in the wheel.
+        vkgl_rpath=None,
+        vkgl_beside='',
+        vkgl_shipped=(),
+        window_source='_window_vulkan_android.c',
+        window_compile_args=(),
+        # The looper, the Choreographer and the window; the image reader a
+        # test draws in.
+        window_link_args=('-landroid', '-lmediandk'),
+        skia_library='libskia.a',
+        skia_compile_args=(),
+        skia_link_args=('-landroid', '-llog'),
+        # Python's own oldest Android, as its API level.
+        oldest_system='24',
+        oldest_system_arg=None,
+        oldest_system_variable='ANDROID_API_LEVEL',
+    ),
 }
 
 
@@ -428,6 +458,10 @@ def cythonized() -> list[Extension]:
         extensions(),
         # Our own declarations, then Kivy's .pxi files.
         include_path=['src'] + kivy_includes(kivy),
+        # The C files Cython writes beside the sources are for the platform
+        # that was built last, which another machine's build may have been
+        # for: written again each time.
+        force=True,
         # As Kivy compiles its own files.
         compiler_directives={
             'c_string_encoding': 'utf-8',
