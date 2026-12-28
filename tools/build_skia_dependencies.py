@@ -50,6 +50,9 @@
 #
 #     uv run tools/build_skia_dependencies.py
 #     uv run tools/build_skia_dependencies.py --arch x86_64
+#     uv run tools/build_skia_dependencies.py --platform ios
+#     uv run tools/build_skia_dependencies.py --platform ios \
+#         --arch iphonesimulator
 #     uv run tools/build_skia_dependencies.py --platform android
 #     uv run tools/build_skia_dependencies.py --list
 #
@@ -181,39 +184,57 @@ MODULES: dict[str, str] = {
 HEADER_DIRECTORIES: tuple[str, ...] = ('include', 'modules/skcms') + tuple(
     directory for directory in MODULES.values() if directory)
 
-#: A line of Skia's ``BUILD.gn`` that is taken out before the build. With
-#: this define a path cannot be changed once it is made, and is laid out
-#: differently. Skia sets it for its own build files only ("our clients
-#: don't use our GN files directly"); what is compiled against this build
-#: and edits a path, as skia-python does, needs it gone. skia-python's own
-#: build of Skia takes it out the same way.
-REMOVED_BUILD_LINES: tuple[str, ...] = ('"SK_HIDE_PATH_EDIT_METHODS",',)
+#: Lines of Skia's build files that are taken out before the build:
+#: {file: runs of lines, each run taken out where its lines follow one
+#: another}.
+REMOVED_BUILD_LINES: dict[str, tuple[tuple[str, ...], ...]] = {
+    # With this define a path cannot be changed once it is made, and is laid
+    # out differently. Skia sets it for its own build files only ("our
+    # clients don't use our GN files directly"); what is compiled against
+    # this build and edits a path, as skia-python does, needs it gone.
+    # skia-python's own build of Skia takes it out the same way.
+    'BUILD.gn': (('"SK_HIDE_PATH_EDIT_METHODS",',),),
+    # A second architecture in every file built for iOS on arm64. No Python
+    # runs as it, the library would be twice the size, and the simulator
+    # has no such architecture.
+    'gn/skia/BUILD.gn': (('"-arch",', '"arm64e",'),),
+}
+
+
+@dataclass(frozen=True)
+class Target:
+    # What one ``--arch`` builds: one library, for one processor or for
+    # several joined in it (``lipo``).
+
+    #: The processors, as the platform names them -> gn's ``target_cpu``.
+    cpus: dict[str, str]
+    #: gn arguments on top of the platform's. A target that has some is
+    #: built in trees of its own.
+    gn_args: tuple[str, ...] = ()
+    #: The folder of ``dist`` skia-python is pointed at, laid out as the
+    #: slice of an xcframework it looks into. Empty: none.
+    framework_slice: str = ''
 
 
 @dataclass(frozen=True)
 class Platform:
     #: gn's ``target_os``.
     target_os: str
-    #: What ``--arch`` accepts -> gn's ``target_cpu``.
-    cpus: dict[str, str]
+    #: What ``--arch`` accepts.
+    targets: dict[str, Target]
     #: gn arguments on top of ``GN_ARGS``. ``{ndk}`` is replaced.
     gn_args: tuple[str, ...] = ()
     #: The platform can only be built on these hosts.
     hosts: tuple[str, ...] = ('macos', 'linux', 'windows')
-    #: An ``--arch`` that means every one of ``cpus`` joined in one library
-    #: (``lipo``). Empty: the platform has no such thing.
-    joined: str = ''
+    #: The ``--arch`` taken when none is given. Empty: every one where each
+    #: has its own directory, else this machine's.
+    default: str = ''
     #: Library directory in ``dist``, as ``setup.py`` expects it for this
     #: platform. ``{arch}`` is replaced.
     lib_dir: str = 'lib'
     library: str = 'libskia.a'
     #: The library of a module; ``{}`` is the module's name.
     module_library: str = 'lib{}.a'
-    #: The folder of ``dist`` skia-python is pointed at, laid out as the
-    #: slice of an xcframework it looks into; ``{archs}`` is replaced by
-    #: the architectures, as Xcode joins them. Empty: the platform has
-    #: none.
-    framework_slice: str = ''
     #: The variables skia-python's build reads, to print when the build is
     #: done. ``{dist}`` and ``{source}`` are replaced.
     skia_python: tuple[str, ...] = ()
@@ -224,18 +245,54 @@ class Platform:
 PLATFORMS: dict[str, Platform] = {
     'macos': Platform(
         target_os='mac',
-        cpus={'x86_64': 'x64', 'arm64': 'arm64'},
-        joined='universal',
+        targets={
+            'universal': Target(
+                {'x86_64': 'x64', 'arm64': 'arm64'},
+                framework_slice='Skia.xcframework/macos-arm64_x86_64'),
+            'x86_64': Target(
+                {'x86_64': 'x64'},
+                framework_slice='Skia.xcframework/macos-x86_64'),
+            'arm64': Target(
+                {'arm64': 'arm64'},
+                framework_slice='Skia.xcframework/macos-arm64'),
+        },
+        default='universal',
         hosts=('macos',),
         gn_args=(RTTI,),
-        framework_slice='Skia.xcframework/macos-{archs}',
         skia_python=(
             'SKIA_XCFRAMEWORK={dist}/Skia.xcframework',
             'SKIA_SOURCE={source}'),
         notes='Runs on macOS 11 and later: Skia sets that itself.'),
+    'ios': Platform(
+        target_os='ios',
+        # By SDK, as Python names what it runs on there: the devices, and
+        # the simulator of both kinds of Mac in one library.
+        targets={
+            'iphoneos': Target(
+                {'arm64': 'arm64'},
+                gn_args=('ios_use_simulator=false',),
+                framework_slice='Skia.xcframework/ios-arm64'),
+            'iphonesimulator': Target(
+                {'arm64': 'arm64', 'x86_64': 'x64'},
+                gn_args=('ios_use_simulator=true',),
+                framework_slice='Skia.xcframework/'
+                                'ios-arm64_x86_64-simulator'),
+        },
+        hosts=('macos',),
+        lib_dir='lib/{arch}',
+        gn_args=(
+            RTTI,
+            'ios_min_target="' + common.IOS_DEPLOYMENT_TARGET + '"',
+        ),
+        skia_python=(
+            'SKIA_XCFRAMEWORK={dist}/Skia.xcframework',
+            'SKIA_SOURCE={source}')),
     'linux': Platform(
         target_os='linux',
-        cpus={'x86_64': 'x64', 'aarch64': 'arm64'},
+        targets={
+            'x86_64': Target({'x86_64': 'x64'}),
+            'aarch64': Target({'aarch64': 'arm64'}),
+        },
         hosts=('linux',),
         gn_args=(
             RTTI,
@@ -246,7 +303,7 @@ PLATFORMS: dict[str, Platform] = {
         )),
     'windows': Platform(
         target_os='win',
-        cpus={'x86_64': 'x64'},
+        targets={'x86_64': Target({'x86_64': 'x64'})},
         hosts=('windows',),
         library='skia.lib',
         module_library='{}.lib',
@@ -258,16 +315,17 @@ PLATFORMS: dict[str, Platform] = {
         )),
     'android': Platform(
         target_os='android',
-        cpus={'arm64-v8a': 'arm64', 'x86_64': 'x64'},
+        targets={
+            'arm64-v8a': Target({'arm64-v8a': 'arm64'}),
+            'x86_64': Target({'x86_64': 'x64'}),
+        },
         lib_dir='libs/{arch}',
         gn_args=(
             RTTI,
             'ndk="{ndk}"',
-            'ndk_api=26',
+            'ndk_api=' + common.ANDROID_API,
         ),
         notes='Building needs ANDROID_NDK_HOME.'),
-    # iOS: not written yet. It takes a build per slice (device, simulator)
-    # and making an xcframework of them.
 }
 
 
@@ -278,10 +336,10 @@ PLATFORMS: dict[str, Platform] = {
 class Job:
     platform_name: str
     platform: Platform
-    #: The name the library is installed under ('' , an arch, or the
-    #: platform's ``joined``) and the architectures built for it.
+    #: The ``--arch``: the name the library is installed under, and what
+    #: is built for it.
     arch: str
-    cpus: tuple[str, ...]
+    target: Target
     dist: Path
     build_root: Path
     clean: bool = False
@@ -294,15 +352,29 @@ class Job:
 
 
 def remove_build_lines(source: Path) -> None:
-    # Takes REMOVED_BUILD_LINES out of Skia's BUILD.gn; nothing when they
-    # are out already.
-    build_file = source / 'BUILD.gn'
-    lines = build_file.read_text().split('\n')
-    kept = [line for line in lines
-            if line.strip() not in REMOVED_BUILD_LINES]
-    if len(kept) != len(lines):
-        build_file.write_text('\n'.join(kept))
-        log('BUILD.gn: took out {}'.format(', '.join(REMOVED_BUILD_LINES)))
+    # Takes REMOVED_BUILD_LINES out of Skia's build files; nothing when
+    # they are out already.
+    for name, runs in REMOVED_BUILD_LINES.items():
+        build_file = source / name
+        lines = build_file.read_text().split('\n')
+        kept: list[str] = []
+        taken: list[str] = []
+        index = 0
+        while index < len(lines):
+            for run in runs:
+                found = tuple(
+                    line.strip() for line in lines[index:index + len(run)])
+                if found == run:
+                    taken.append(' '.join(run))
+                    index += len(run)
+                    break
+            else:
+                kept.append(lines[index])
+                index += 1
+        if taken:
+            build_file.write_text('\n'.join(kept))
+            log('{}: took out {}'.format(
+                name, ', '.join(dict.fromkeys(taken))))
 
 
 def fetch(source: Path, log_path: Path) -> Path:
@@ -331,8 +403,9 @@ def gn_arguments(job: Job, cpu: str) -> list[str]:
     args = list(GN_ARGS)
     args += [arg.format(ndk=ndk) if '{ndk}' in arg else arg
              for arg in job.platform.gn_args]
+    args += list(job.target.gn_args)
     args += ['target_os="{}"'.format(job.platform.target_os),
-             'target_cpu="{}"'.format(job.platform.cpus[cpu])]
+             'target_cpu="{}"'.format(job.target.cpus[cpu])]
     return args
 
 
@@ -360,7 +433,12 @@ def build_one(
         log_path: Path) -> tuple[list[str], Path]:
     # Returns (the defines, the build tree) of one architecture. The tree
     # holds the libraries of library_names().
-    tree = source / 'out' / '{}-{}'.format(job.platform_name, cpu)
+    # A target with gn arguments of its own has its own trees: the same
+    # processor is then built in more than one way.
+    name = '{}-{}'.format(job.platform_name, cpu)
+    if job.target.gn_args:
+        name = '{}-{}-{}'.format(job.platform_name, job.arch, cpu)
+    tree = source / 'out' / name
     log('building Skia for {} {} ({})'.format(job.platform_name, cpu, tree))
     common.run(
         [gn, 'gen', tree, '--args=' + ' '.join(gn_arguments(job, cpu))],
@@ -398,13 +476,17 @@ def install_framework_slice(job: Job) -> None:
     # What skia-python reads of an xcframework: a folder named after the
     # platform and its architectures, with ``Headers`` and the libraries
     # in it. Links to what is in dist already, not a second copy.
-    if not job.platform.framework_slice:
+    if not job.target.framework_slice:
         return
-    # As Xcode names a slice: the architectures in order, joined by '_'.
-    archs = '_'.join(sorted(job.cpus))
-    slice_dir = job.dist / job.platform.framework_slice.format(archs=archs)
-    if slice_dir.parent.exists():
-        shutil.rmtree(slice_dir.parent)
+    slice_dir = job.dist / job.target.framework_slice
+    # Out go the slices this build replaces: its own, and where every
+    # --arch shares one library directory, the others of the platform.
+    shared = '{arch}' not in job.platform.lib_dir
+    for target in job.platform.targets.values():
+        if target.framework_slice and (shared or target is job.target):
+            replaced = job.dist / target.framework_slice
+            if replaced.exists():
+                shutil.rmtree(replaced)
     slice_dir.mkdir(parents=True)
 
     def link(name: str, target: Path) -> None:
@@ -415,7 +497,7 @@ def install_framework_slice(job: Job) -> None:
     link('Headers', job.dist / 'include' / 'skia')
     for name in library_names(job.platform):
         link(name, job.lib_dir / name)
-    job.copied.append(slice_dir.parent)
+    job.copied.append(slice_dir)
 
 
 def build(job: Job) -> None:
@@ -430,7 +512,8 @@ def build(job: Job) -> None:
     common.need_room(root)
 
     gn = fetch(source, log_path)
-    built = [build_one(job, gn, source, cpu, log_path) for cpu in job.cpus]
+    built = [build_one(job, gn, source, cpu, log_path)
+             for cpu in job.target.cpus]
 
     job.lib_dir.mkdir(parents=True, exist_ok=True)
     for name in library_names(job.platform):
@@ -466,9 +549,10 @@ def print_platforms() -> None:
     url, ref = SKIA
     print('Skia {} ({})'.format(ref, url))
     for name, platform in PLATFORMS.items():
-        archs = list(platform.cpus)
-        if platform.joined:
-            archs.insert(0, platform.joined)
+        archs = [
+            arch if len(target.cpus) == 1 and arch in target.cpus
+            else '{}: {}'.format(arch, ' and '.join(target.cpus))
+            for arch, target in platform.targets.items()]
         print('{} ({})'.format(name, ', '.join(archs)))
         for library in library_names(platform):
             print('    dist/{}/{}'.format(platform.lib_dir, library))
@@ -481,38 +565,29 @@ def print_platforms() -> None:
 
 def resolve_archs(
         platform_name: str, platform: Platform,
-        asked: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
-    # [(name installed under, architectures built for it)]
-    def one(arch: str) -> tuple[str, tuple[str, ...]]:
-        if arch == platform.joined and arch:
-            return arch, tuple(platform.cpus)
-        if arch not in platform.cpus:
-            known = list(platform.cpus)
-            if platform.joined:
-                known.insert(0, platform.joined)
+        asked: Sequence[str]) -> list[str]:
+    # The names of the platform's targets to build.
+    def known(arch: str) -> str:
+        if arch not in platform.targets:
             raise DependencyError(
                 'unknown {} architecture {} (known: {})'.format(
-                    platform_name, arch, ', '.join(known)))
-        return arch, (arch,)
+                    platform_name, arch, ', '.join(platform.targets)))
+        return arch
 
     if asked:
         asked = list(dict.fromkeys(asked))
         if len(asked) > 1 and '{arch}' not in platform.lib_dir:
             raise DependencyError(
                 '{} libraries of every architecture share dist/{}: one '
-                '--arch per --deps-root{}'.format(
-                    platform_name, platform.lib_dir,
-                    ' (or --arch {})'.format(platform.joined)
-                    if platform.joined else ''))
-        return [one(arch) for arch in asked]
-    if platform.joined:
-        return [one(platform.joined)]
-    if '{arch}' in platform.lib_dir:
+                '--arch per --deps-root'.format(
+                    platform_name, platform.lib_dir))
+        return [known(arch) for arch in asked]
+    if platform.default:
+        return [platform.default]
+    if '{arch}' in platform.lib_dir or len(platform.targets) == 1:
         # Each architecture has its own directory: take them all.
-        return [one(arch) for arch in platform.cpus]
-    if len(platform.cpus) == 1:
-        return [one(next(iter(platform.cpus)))]
-    return [one(common.host_arch())]
+        return list(platform.targets)
+    return [known(common.host_arch())]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -527,7 +602,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         '--arch', action='append', default=[],
         help='target architecture, may be repeated where each has its own '
              'directory (default: universal on macOS; elsewhere this '
-             'machine\'s, or every one)')
+             'machine\'s, or every one; see --list)')
     parser.add_argument(
         '--deps-root', default=os.environ.get('KIVY_DEPS_ROOT'),
         help='where dist/ is made (default: $KIVY_DEPS_ROOT, else '
@@ -558,10 +633,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.deps_root or project_root / 'kivy-dependencies'
         ).expanduser().resolve()
 
-        for arch, cpus in resolve_archs(platform_name, platform, args.arch):
+        for arch in resolve_archs(platform_name, platform, args.arch):
             job = Job(
                 platform_name=platform_name, platform=platform, arch=arch,
-                cpus=cpus, dist=deps_root / 'dist',
+                target=platform.targets[arch], dist=deps_root / 'dist',
                 build_root=deps_root / 'build', clean=args.clean,
                 jobs=args.jobs)
             log('{} {}, built from source in {}'.format(

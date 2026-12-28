@@ -32,6 +32,8 @@
 #     uv run tools/build_vulkan_dependencies.py --only shaderc --arch x86_64
 #     uv run tools/build_vulkan_dependencies.py --only swiftshader
 #     uv run tools/build_vulkan_dependencies.py --platform ios
+#     uv run tools/build_vulkan_dependencies.py --platform ios \
+#         --arch iphonesimulator
 #     uv run tools/build_vulkan_dependencies.py --platform android \
 #         --arch arm64-v8a
 #     uv run tools/build_vulkan_dependencies.py --nucleant release
@@ -65,7 +67,7 @@ import sys
 import tarfile
 import urllib.request
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -176,9 +178,11 @@ HEADERS: tuple[Headers, ...] = (
 class XCFramework:
     # An Apple ``<name>.xcframework``.
     #
-    # With ``binary``, the library of the slice for ``slice_platform`` is
-    # copied to that path in ``dist``. Without, the whole xcframework goes to
-    # ``dist/Frameworks``, where Kivy's iOS build takes its frameworks from.
+    # With ``binary``, the library of one slice is copied to that path in
+    # ``dist`` (``{arch}`` is replaced): the slice the platform's row names
+    # for the architecture (``{slice}``), else the one for
+    # ``slice_platform``. Without, the whole xcframework goes to
+    # ``dist/Frameworks``.
     #
     # With ``headers``, the slice's own ``Headers`` fill that directory of
     # ``dist/include``, in place of the ones ``HEADERS`` lists under the same
@@ -194,7 +198,9 @@ class XCFramework:
             self.name)
         if self.binary:
             text = '{}.xcframework ({} slice) -> {}'.format(
-                self.name, self.slice_platform, self.binary)
+                self.name,
+                "the architecture's" if '{arch}' in self.binary
+                else self.slice_platform, self.binary)
         if self.headers:
             text += ', its headers -> include/' + self.headers
         return text
@@ -254,7 +260,8 @@ class MoltenVKBuild:
     # builds what it depends on) and ``make``, both over Xcode.
 
     name: str
-    #: What ``fetchDependencies`` and ``make`` are given.
+    #: What ``fetchDependencies`` and ``make`` are given. In these and in
+    #: ``outputs`` the placeholders of the platform's row are replaced.
     fetch_flags: tuple[str, ...]
     make_targets: tuple[str, ...]
     #: (path in MoltenVK's ``Package/Release``, path in ``dist``); a
@@ -268,8 +275,8 @@ class MoltenVKBuild:
             ' '.join(self.make_targets))
 
 
-#: shaderc as one static archive (itself, glslang and SPIRV-Tools), for
-#: Apple's platforms where it is linked into the extension.
+#: shaderc as one static archive (itself, glslang and SPIRV-Tools), linked
+#: into the extension: a wheel then holds no library of shaderc's.
 SHADERC_OPTIONS: tuple[str, ...] = (
     'SHADERC_SKIP_TESTS=ON', 'SHADERC_SKIP_EXAMPLES=ON',
     'SHADERC_SKIP_COPYRIGHT_CHECK=ON', 'SHADERC_ENABLE_WERROR_COMPILE=OFF',
@@ -321,9 +328,13 @@ class Platform:
     #: How the same libraries are built from source, in order.
     builds: tuple[CMakeBuild | MoltenVKBuild, ...] = ()
     #: ``-D`` options every cmake build of the platform is given. ``{arch}``,
-    #: ``{ndk}`` and ``{archs}`` (every architecture asked for, joined with
-    #: ``;``) are replaced.
+    #: ``{ndk}`` and ``{archs}`` (what cmake builds at once for the
+    #: architecture, joined with ``;``) are replaced.
     cmake_options: tuple[str, ...] = ()
+    #: What an ``--arch`` is to the tools, where that is not its own name:
+    #: {arch: {placeholder: value}}. ``archs`` is the ``{archs}`` above
+    #: and ``slice`` the folder of an xcframework that holds it.
+    arch_values: dict[str, dict[str, str]] = field(default_factory=dict)
     #: The platform can only be built on these hosts.
     hosts: tuple[str, ...] = ('macos', 'linux', 'windows')
     #: What ``--arch`` accepts. Empty when one binary serves every
@@ -341,9 +352,17 @@ class Platform:
     notes: str = ''
 
 
-#: One row per platform. This is the only place platforms differ.
 #: The oldest macOS the libraries run on: MoltenVK's own minimum.
 MACOS_DEPLOYMENT_TARGET = '10.15'
+
+#: The oldest iOS: MoltenVK's own minimum, and the one of Python's wheels.
+IOS_DEPLOYMENT_TARGET = '13.0'
+
+#: The oldest Android, as its API level: the one of Python's wheels.
+#: build_skia_dependencies.py builds for the same.
+ANDROID_API = '24'
+
+#: One row per platform. This is the only place platforms differ.
 
 PLATFORMS: dict[str, Platform] = {
     'macos': Platform(
@@ -375,40 +394,63 @@ PLATFORMS: dict[str, Platform] = {
         cmake_options=(
             'CMAKE_OSX_ARCHITECTURES={archs}',
             'CMAKE_OSX_DEPLOYMENT_TARGET=' + MACOS_DEPLOYMENT_TARGET,
-        )),
+        ),
+        arch_values={'universal': {'archs': 'x86_64;arm64'}}),
     'ios': Platform(
+        # By SDK, as Python names what it runs on there: the devices, and
+        # the simulator of both kinds of Mac in one library.
+        archs=('iphoneos', 'iphonesimulator'),
         hosts=('macos',),
+        lib_dir='lib/{arch}',
         libraries=(
-            XCFramework('MoltenVK', slice_platform='ios'),
-            XCFramework('shaderc', headers='shaderc', slice_platform='ios'),
+            # The framework, whole: an app for iOS takes no bare dylib. The
+            # extension is linked against it, and the wheel takes it along
+            # for the project that makes the app.
+            XCFramework('MoltenVK'),
+            XCFramework(
+                'shaderc', binary='lib/{arch}/libshaderc_combined.a',
+                headers='shaderc'),
         ),
         builds=(
+            # For the devices and the simulator, whichever of the two is
+            # asked for: it is one xcframework, the same in every wheel.
             MoltenVKBuild(
                 name='moltenvk', fetch_flags=('--ios', '--iossim'),
                 make_targets=('ios', 'iossim'),
                 outputs=((
-                    'MoltenVK/static/MoltenVK.xcframework',
+                    'MoltenVK/dynamic/MoltenVK.xcframework',
                     'Frameworks/MoltenVK.xcframework'),)),
-            # shaderc for iOS is not built here yet: it takes a build per
-            # slice and making the xcframework of them.
+            SHADERC_STATIC,
         ),
-        notes='Device and simulator slices are both in the xcframeworks.'),
+        cmake_options=(
+            'CMAKE_SYSTEM_NAME=iOS',
+            'CMAKE_OSX_SYSROOT={arch}',
+            'CMAKE_OSX_ARCHITECTURES={archs}',
+            'CMAKE_OSX_DEPLOYMENT_TARGET=' + IOS_DEPLOYMENT_TARGET,
+        ),
+        arch_values={
+            'iphoneos': {'archs': 'arm64', 'slice': 'ios-arm64'},
+            'iphonesimulator': {
+                'archs': 'arm64;x86_64',
+                'slice': 'ios-arm64_x86_64-simulator'},
+        },
+        notes='iphoneos is arm64; iphonesimulator is arm64 and x86_64 in '
+              'one library.'),
     'android': Platform(
         archs=('arm64-v8a', 'x86_64'),
         lib_dir='libs/{arch}',
-        checkout_dir='Dependencies/android/{arch}',
-        libraries=(
-            Bundle('shaderc', files='*shaderc_shared*'),
-        ),
-        builds=(SHADERC_SHARED,),
+        # Static, as on Apple's platforms: a wheel then holds nothing but
+        # its extensions. NucleantVulkan has shared libraries only, so the
+        # shortcut has none for Android.
+        libraries=(),
+        builds=(SHADERC_STATIC,),
         cmake_options=(
             'CMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake',
-            'ANDROID_ABI={arch}', 'ANDROID_PLATFORM=android-26',
+            'ANDROID_ABI={arch}', 'ANDROID_PLATFORM=android-' + ANDROID_API,
             'ANDROID_STL=c++_static',
         ),
-        notes='The Vulkan loader (libvulkan.so) is part of Android and of '
-              'the NDK; nothing is fetched for it. Building needs '
-              'ANDROID_NDK_HOME.'),
+        notes='The Vulkan loader (libvulkan.so) is part of Android; nothing '
+              'is fetched for it. Building needs ANDROID_NDK_HOME.'),
     'linux': Platform(
         archs=('x86_64', 'aarch64'),
         hosts=('linux',),
@@ -577,10 +619,21 @@ class Job:
     only: tuple[str, ...] = ()  # names of the builds to make; empty: all
     clean: bool = False
     jobs: int = 0
+    #: The builds made already that serve every architecture: the same set
+    #: for all jobs of a run.
+    made: set[str] = field(default_factory=set)
 
     @property
     def lib_dir(self) -> Path:
         return self.dist / self.platform.lib_dir.format(arch=self.arch)
+
+    def values(self) -> dict[str, str]:
+        # The placeholders of the platform's row, for this architecture.
+        values = {
+            'arch': self.arch, 'archs': self.arch,
+            'ndk': os.environ.get('ANDROID_NDK_HOME', '')}
+        values.update(self.platform.arch_values.get(self.arch, {}))
+        return values
 
     def note(self, path: Path) -> None:
         self.copied.append(path)
@@ -657,22 +710,28 @@ def install_xcframework(job: Job, library: XCFramework) -> None:
     root = locate_xcframework(job, library)
 
     # The slice by what Info.plist says, not by its directory's name.
+    values = job.values()
+    wanted = values.get('slice', '')
     with open(root / 'Info.plist', 'rb') as fd:
         slices = plistlib.load(fd)['AvailableLibraries']
     for entry in slices:
-        if entry.get('SupportedPlatform') == library.slice_platform \
+        if wanted:
+            if entry.get('LibraryIdentifier') == wanted:
+                break
+        elif entry.get('SupportedPlatform') == library.slice_platform \
                 and 'SupportedPlatformVariant' not in entry:
             break
     else:
         raise DependencyError(
-            '{} has no {} slice'.format(root.name, library.slice_platform))
+            '{} has no {} slice'.format(
+                root.name, wanted or library.slice_platform))
     slice_root = root / entry['LibraryIdentifier']
 
     if library.binary:
-        source = slice_root / entry['BinaryPath']
+        source = slice_root / entry.get('BinaryPath', entry['LibraryPath'])
         if not source.exists():
             raise DependencyError('missing: {}'.format(source))
-        target = job.dist / library.binary
+        target = job.dist / library.binary.format(**values)
         copy_file(source, target)
     else:
         target = job.dist / 'Frameworks' / root.name
@@ -734,6 +793,10 @@ def install_bundle(job: Job, library: Bundle) -> None:
 
 
 def install(job: Job) -> None:
+    if not job.platform.libraries:
+        raise DependencyError(
+            'NucleantVulkan has no libraries for {} that are used here: '
+            'build them, without --nucleant'.format(job.platform_name))
     install_headers(job)
     for library in job.platform.libraries:
         if isinstance(library, XCFramework):
@@ -852,12 +915,6 @@ def copy_outputs(
     return count
 
 
-def cmake_archs(job: Job) -> str:
-    if job.arch == 'universal':
-        return 'x86_64;arm64'
-    return job.arch
-
-
 def build_cmake(job: Job, build: CMakeBuild) -> None:
     url, ref = UPSTREAM[build.source]
     root = job.build_root / build.source
@@ -882,16 +939,19 @@ def build_cmake(job: Job, build: CMakeBuild) -> None:
 
     # One tree for every architecture asked for, unless the build's cmake
     # takes them one at a time.
-    archs = [cmake_archs(job)]
+    archs = [job.values()['archs']]
     if build.one_arch:
         archs = archs[0].split(';')
     trees: list[Path] = []
     for arch in archs:
-        tree = root / 'build-{}-{}'.format(
-            job.platform_name, arch.replace(';', '-') or 'all')
-        replaced = {
-            'arch': job.arch, 'archs': arch,
-            'ndk': os.environ.get('ANDROID_NDK_HOME', '')}
+        # By --arch as well, where that is more than the architectures: the
+        # same ones are built for a device and for the simulator.
+        name = arch.replace(';', '-') or 'all'
+        if job.arch and job.arch in job.platform.arch_values \
+                and job.platform.lib_dir != 'lib':
+            name = '{}-{}'.format(job.arch, name)
+        tree = root / 'build-{}-{}'.format(job.platform_name, name)
+        replaced = dict(job.values(), archs=arch)
         options = ['CMAKE_BUILD_TYPE=Release',
                    # Some of these projects still ask for a cmake older than
                    # the oldest the current one plays.
@@ -945,16 +1005,20 @@ def build_moltenvk(job: Job, build: MoltenVKBuild) -> None:
         build.name, source))
     # Its own script: fetches what MoltenVK depends on, at the commits it
     # pins, and builds them.
-    run(['./fetchDependencies', *build.fetch_flags], source, log_path)
-    run(['make', *build.make_targets], source, log_path)
+    values = job.values()
+    run(['./fetchDependencies',
+         *[flag.format(**values) for flag in build.fetch_flags]],
+        source, log_path)
+    run(['make', *[target.format(**values) for target in build.make_targets]],
+        source, log_path)
 
     package = source / 'Package' / 'Release'
     for path, destination in build.outputs:
-        found = package / path
+        found = package / path.format(**values)
         if not found.exists():
             raise DependencyError('{} did not build {}'.format(
                 build.name, found))
-        target = job.dist / destination
+        target = job.dist / destination.format(**values)
         if found.is_dir():
             replace_tree(found, target)
         else:
@@ -994,7 +1058,10 @@ def build_from_source(job: Job) -> None:
     install_headers(job, brought)
     for build in builds:
         if isinstance(build, MoltenVKBuild):
-            build_moltenvk(job, build)
+            # Its scripts build every architecture of a platform at once.
+            if build.name not in job.made:
+                build_moltenvk(job, build)
+                job.made.add(build.name)
         else:
             build_cmake(job, build)
 
@@ -1123,13 +1190,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.deps_root or project_root / 'kivy-dependencies'
         ).expanduser().resolve()
 
+        made: set[str] = set()
         for arch in resolve_archs(platform_name, platform, args.arch):
             job = Job(
                 platform_name=platform_name, platform=platform, arch=arch,
                 dist=deps_root / 'dist', cache=deps_root / 'download',
                 checkout=checkout, copied=[],
                 build_root=deps_root / 'build', only=tuple(args.only),
-                clean=args.clean, jobs=args.jobs)
+                clean=args.clean, jobs=args.jobs, made=made)
             if args.nucleant:
                 log('{}{}, libraries from {}'.format(
                     platform_name, ' ' + arch if arch else '',
