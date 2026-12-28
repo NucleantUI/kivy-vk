@@ -6,8 +6,10 @@
  * this header only; one file per platform implements it:
  *
  *   _window_vulkan_macos.m     AppKit: NSWindow, a CAMetalLayer-backed view
+ *   _window_vulkan_ios.m       UIKit: UIWindow, a CAMetalLayer-backed view
  *
- * A new platform is a new file (and its row in setup.py).
+ * A new platform is a new file (and its row in setup.py). What they share
+ * is in _window_vulkan_queue.h.
  *
  * The api is a poll model, as Kivy's loop is: kvw_pump() drains the
  * system's queue without blocking and turns what it finds into kvw_events,
@@ -82,6 +84,8 @@ typedef enum kvw_event_type {
     KVW_EVENT_TEXT_EDIT,                    /* text being composed;
                                                a, b: selection start and
                                                length in it, in characters */
+    KVW_EVENT_KEYBOARD_CHANGED,             /* the system's keyboard covers
+                                               more or less of the window */
 
     KVW_EVENT_DROP_BEGIN,
     KVW_EVENT_DROP_FILE,                    /* text: the path */
@@ -236,6 +240,10 @@ void kvw_window_set_allow_screensaver(kvw_window *window, int allow);
 void kvw_window_set_text_input(kvw_window *window, int active);
 int kvw_window_text_input_active(kvw_window *window);
 
+/* How much of the window's height the system's own keyboard covers, from
+   the bottom. 0 while it is not shown, and where the system has none. */
+double kvw_window_keyboard_height(kvw_window *window);
+
 /* MARK: - Clipboard */
 
 /* The system's clipboard, as text. Needs no window and no kvw_init(). */
@@ -316,7 +324,10 @@ int kvw_take_frame(kvw_frame *frame);
    window's display from being told, so that only made-up ones come; 0 ends
    that), "frame" (a refresh
    of the window's display; x: its period in seconds, y: how long from now
-   it comes, 0 for at once). 0 if not supported. */
+   it comes, 0 for at once), "fingerdown", "fingermove", "fingerup" (x, y:
+   where on the window; a: which finger), "keyboard" (y: how high the
+   system's keyboard stands over the window's bottom, 0 for put away).
+   0 if not supported. */
 int kvw_window_test_event(kvw_window *window, const char *kind, double x, double y, int a, int b, const char *text);
 
 #ifdef __cplusplus

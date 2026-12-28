@@ -50,6 +50,7 @@ cdef extern from "_window_vulkan_implem.h" nogil:
         KVW_EVENT_KEY_UP
         KVW_EVENT_TEXT_INPUT
         KVW_EVENT_TEXT_EDIT
+        KVW_EVENT_KEYBOARD_CHANGED
         KVW_EVENT_DROP_BEGIN
         KVW_EVENT_DROP_FILE
         KVW_EVENT_DROP_TEXT
@@ -158,6 +159,7 @@ cdef extern from "_window_vulkan_implem.h" nogil:
     void kvw_window_set_allow_screensaver(kvw_window *window, int allow)
     void kvw_window_set_text_input(kvw_window *window, int active)
     int kvw_window_text_input_active(kvw_window *window)
+    double kvw_window_keyboard_height(kvw_window *window)
 
     int kvw_clipboard_has_text()
     char *kvw_clipboard_get_text()
@@ -187,6 +189,7 @@ cdef dict _PLAIN_EVENTS = {
     <int>KVW_EVENT_WINDOW_PIXEL_SIZE_CHANGED: ('windowpixelsizechanged', ),
     <int>KVW_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: (
         'windowdisplayscalechanged', ),
+    <int>KVW_EVENT_KEYBOARD_CHANGED: ('keyboardchanged', ),
     <int>KVW_EVENT_DROP_BEGIN: ('dropbegin', ),
     <int>KVW_EVENT_DROP_END: ('dropend', ),
 }
@@ -748,3 +751,8 @@ cdef class _WindowVulkanStorage:
         if self._window == NULL:
             return False
         return bool(kvw_window_text_input_active(self._window))
+
+    def get_keyboard_height(self):
+        if self._window == NULL:
+            return 0.
+        return kvw_window_keyboard_height(self._window)

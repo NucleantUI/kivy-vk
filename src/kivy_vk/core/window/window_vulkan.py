@@ -697,6 +697,10 @@ class WindowVulkan(WindowBase):
             elif action == 'windowdisplayscalechanged':
                 self._update_dpi()
 
+            elif action == 'keyboardchanged':
+                # Kivy asks its height again, and moves what it shows.
+                self.trigger_keyboard_height()
+
             elif action == 'windowmoved':
                 self.dispatch('on_move')
 
@@ -709,7 +713,10 @@ class WindowVulkan(WindowBase):
 
             elif action == 'windowminimized':
                 self.dispatch('on_minimize')
-                if Config.getboolean('kivy', 'pause_on_minimize'):
+                # A phone or tablet minimizes an app by putting it in the
+                # background, where nothing may be drawn.
+                if platform in self._touch_platforms or Config.getboolean(
+                        'kivy', 'pause_on_minimize'):
                     self.do_pause()
 
             elif action == 'windowmaximized':
@@ -821,7 +828,7 @@ class WindowVulkan(WindowBase):
             return True
 
     def do_pause(self) -> None:
-        # desktop style pause: wait for the window to come back
+        # Wait for the window to come back.
         from kivy.app import App
         from kivy.base import stopTouchApp
         app = App.get_running_app()
@@ -892,6 +899,15 @@ class WindowVulkan(WindowBase):
         )
         Clock.schedule_interval(self._check_keyboard_shown, 1 / 5.)
         return self._vulkan_keyboard
+
+    # The height of the system's keyboard, in pixels. WindowBase asks a
+    # module of the app's launcher for it; the window knows it itself.
+
+    def _get_ios_kheight(self) -> float:
+        return self._win.get_keyboard_height() * self._density
+
+    def _get_android_kheight(self) -> float:
+        return self._win.get_keyboard_height() * self._density
 
     def release_keyboard(self, *largs: Widget | None) -> bool:
         super().release_keyboard(*largs)

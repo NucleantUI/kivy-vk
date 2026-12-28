@@ -248,3 +248,8 @@ class _WindowVulkanStorage:
     def hide_keyboard(self) -> None: ...
 
     def is_keyboard_shown(self) -> bool: ...
+
+    def get_keyboard_height(self) -> float:
+        """How much of the window's height the system's own keyboard
+        covers, from the bottom, in the window's units; 0 while it is not
+        shown."""

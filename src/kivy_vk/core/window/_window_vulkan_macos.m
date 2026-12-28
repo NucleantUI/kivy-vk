@@ -23,72 +23,12 @@
 #include <unistd.h>
 
 #include "_window_vulkan_implem.h"
+#include "_window_vulkan_queue.h"
 
 /* MARK: - Event queue */
 
-/* One per window: an event belongs to the window it happened in, and each
-   is read by its own Kivy window. */
-typedef struct kvw_queue {
-    kvw_event *events;
-    size_t count, capacity, head;
-    int closed; /* the window is gone: what still arrives is dropped */
-} kvw_queue;
-
-static void kvw_push(kvw_queue *queue, kvw_event event) {
-    if (!queue || queue->closed) {
-        free(event.text);
-        return;
-    }
-    if (queue->head == queue->count) queue->head = queue->count = 0;
-    if (queue->count == queue->capacity) {
-        size_t capacity = queue->capacity ? queue->capacity * 2 : 64;
-        kvw_event *grown = realloc(queue->events, capacity * sizeof(kvw_event));
-        if (!grown) {
-            free(event.text);
-            return;
-        }
-        queue->events = grown;
-        queue->capacity = capacity;
-    }
-    queue->events[queue->count++] = event;
-}
-
-static int kvw_pop(kvw_queue *queue, kvw_event *event) {
-    if (!queue || queue->head == queue->count) return 0;
-    *event = queue->events[queue->head++];
-    return 1;
-}
-
-static void kvw_queue_close(kvw_queue *queue) {
-    for (size_t index = queue->head; index < queue->count; index++) free(queue->events[index].text);
-    free(queue->events);
-    queue->events = NULL;
-    queue->count = queue->capacity = queue->head = 0;
-    queue->closed = 1;
-}
-
-static void kvw_push_type(kvw_queue *queue, kvw_event_type type) {
-    kvw_event event = {0};
-    event.type = type;
-    kvw_push(queue, event);
-}
-
-static void kvw_push_size(kvw_queue *queue, kvw_event_type type, int a, int b) {
-    kvw_event event = {0};
-    event.type = type;
-    event.a = a;
-    event.b = b;
-    kvw_push(queue, event);
-}
-
 static void kvw_push_text(kvw_queue *queue, kvw_event_type type, NSString *text, int a, int b) {
-    kvw_event event = {0};
-    event.type = type;
-    event.a = a;
-    event.b = b;
-    const char *utf8 = text.UTF8String;
-    event.text = strdup(utf8 ? utf8 : "");
-    kvw_push(queue, event);
+    kvw_push_utf8(queue, type, text.UTF8String, a, b);
 }
 
 /* MARK: - Keys */
@@ -133,27 +73,12 @@ static int kvw_scancode(unsigned short keyCode) {
     return keyCode < 128 ? kScancodes[keyCode] : 0;
 }
 
-/* A scan code as SDL's key code when the key types no character. */
-#define KVW_SCANCODE_TO_KEY(scancode) ((scancode) | (1 << 30))
-
-/* Keys that type a character: letters, digits, punctuation. */
-static BOOL kvw_scancode_types(int scancode) {
-    return (scancode >= 4 && scancode <= 39) || (scancode >= 45 && scancode <= 56) || scancode == 100;
-}
-
 /* SDL's key code: the character the key types on this layout with nothing
    held, a fixed code for the keys that edit, else the scan code marked as
    one. */
 static int kvw_keycode(NSEvent *event, int scancode) {
-    switch (scancode) {
-    case 40: return 13;   /* return */
-    case 41: return 27;   /* escape */
-    case 42: return 8;    /* backspace */
-    case 43: return 9;    /* tab */
-    case 44: return 32;   /* space */
-    case 76: return 127;  /* forward delete */
-    default: break;
-    }
+    int editing = kvw_editing_keycode(scancode);
+    if (editing) return editing;
     if (kvw_scancode_types(scancode) && event.type != NSEventTypeFlagsChanged) {
         NSString *characters = nil;
         @try {
@@ -220,16 +145,6 @@ static NSEventModifierFlags kvw_flags_from_mods(int mod) {
     if (mod & KVW_MOD_RGUI) flags |= NSEventModifierFlagCommand | KVWDeviceRightCommand;
     if (mod & KVW_MOD_CAPS) flags |= NSEventModifierFlagCapsLock;
     return flags;
-}
-
-static void kvw_push_key(kvw_queue *queue, kvw_event_type type, int keycode, int scancode, int mod, BOOL repeat) {
-    kvw_event event = {0};
-    event.type = type;
-    event.a = keycode;
-    event.b = scancode;
-    event.c = mod;
-    event.d = repeat ? 1 : 0;
-    kvw_push(queue, event);
 }
 
 /* Not control characters, nor the private-use ones AppKit gives the arrows
@@ -1515,6 +1430,11 @@ void kvw_window_set_text_input(kvw_window *window, int active) {
 
 int kvw_window_text_input_active(kvw_window *window) {
     return kvw_state(window).view.textInputActive ? 1 : 0;
+}
+
+/* A Mac has no keyboard on its screen. */
+double kvw_window_keyboard_height(kvw_window *window) {
+    return 0;
 }
 
 /* MARK: - Clipboard */
