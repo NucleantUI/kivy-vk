@@ -66,6 +66,12 @@ def wait_frame(timeout: float) -> tuple[float, float] | None:
     from one refresh to the next. ``None`` when no refresh came within
     `timeout` seconds (the display sleeps), or no window follows a display.
 
+    A frame starts at a refresh. One that came while the frame before was
+    still being made (until the system's events were run again, here or by
+    :meth:`_WindowVulkanStorage.poll`) is not returned: the wait goes on to
+    the next. A frame that takes longer than a refresh to make is so
+    followed by one a whole number of refreshes later.
+
     It is what :class:`DisplayFrames` waits in.
     A refresh that comes while the system holds the event loop (a window
     being dragged to a new size) is given to the window's event filter as
@@ -94,7 +100,9 @@ def frame_fileno() -> int:
 def take_frame() -> tuple[float, float] | None:
     '''The refresh that came since the last call, as :func:`wait_frame`
     returns it, or ``None``. Does not wait, and runs none of the system's
-    events. Empties :func:`frame_fileno`.
+    events. Empties :func:`frame_fileno`. One that came while the frame
+    before was still being made (until this is called again) is not
+    returned either.
     '''
 
 

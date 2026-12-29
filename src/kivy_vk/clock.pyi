@@ -5,7 +5,10 @@ The clock, paced by the display
 Kivy's clock sleeps towards ``maxfps``. Here nothing sleeps: a frame is made
 when the display asks for its next one, and the time between two frames
 (``Clock.frametime``, the ``dt`` of what is scheduled) is the time between
-those two refreshes on the display.
+those two refreshes on the display. The clock's own time of a frame
+(``Clock.get_time()``), which every event takes its ``dt`` from, moves on by
+that as well: when a frame is started says how long the one before took to
+make, and that is no part of it.
 
 Kivy makes its clock when ``kivy.clock`` is imported, of the class the
 config names (``[kivy] kivy_clock``), and everything is scheduled on that

@@ -383,6 +383,21 @@ static kvw_frame g_frame;
 static int g_frame_ticked = 0;
 /* The refresh a frame was last made for. */
 static double g_frame_taken = 0;
+/* Until when the frame kvw_wait_frame() gave last was being made: the
+   time the looper was polled again. 0 while it was not polled since. */
+static double g_made_until = 0;
+
+/* kvw_pump() is polling the looper: what it is told now was waiting for
+   it. */
+static int g_taking_waiting = 0;
+
+/* A refresh that came while the frame before was still being made. The
+   looper was not polled then, so it is told late, some way into its time: a
+   frame started from it would start there, and not at a refresh. That frame
+   is also handed over between the same two refreshes as the one before,
+   which the display keeps waiting for a refresh longer, and so every frame
+   after it. The next frame starts from the next refresh. */
+static int kvw_missed(kvw_frame frame) { return frame.timestamp - frame.period < g_made_until; }
 /* kvw_interrupt_frame_wait() was called. */
 static atomic_bool g_wait_interrupted = false;
 static int g_pumping = 0;
@@ -444,6 +459,9 @@ static kvw_frame g_told_frame;
 static int g_told_new = 0;
 /* The refresh a frame was last made for (see g_frame_taken). */
 static double g_told_taken = 0;
+/* Until when the frame kvw_take_frame() gave last was being made: the time
+   it was called again. 0 while it was not called since. */
+static double g_told_made_until = 0;
 
 static void kvw_told_signal(void) {
     char byte = 1;
@@ -499,6 +517,7 @@ static void *kvw_teller_main(void *started) {
 
 /* A refresh of the display, real or a test's. */
 static void kvw_refreshed(kvw_frame frame) {
+    if (kvw_missed(frame)) return;
     kvw_tell(frame);
     g_frame = frame;
     g_frame_ticked = 1;
@@ -519,6 +538,9 @@ static void kvw_on_frame(long nanos, void *data) {
     /* Told already. */
     double told = g_frame_ticked ? g_frame.timestamp : g_frame_taken;
     if (frame.timestamp <= told + frame.period / 4) return;
+    /* It was waiting for the looper (see kvw_missed()), whatever its time
+       says. */
+    if (g_taking_waiting) return;
     kvw_refreshed(frame);
 }
 
@@ -803,8 +825,11 @@ static void kvw_poll(double seconds) {
 void kvw_pump(void) {
     if (g_pumping || !g_looper) return;
     g_pumping = 1;
+    g_made_until = kvw_now();
     kvw_post_frame();
+    g_taking_waiting = 1;
     kvw_poll(0);
+    g_taking_waiting = 0;
     kvw_take_inbox();
     kvw_test_frames_fire();
     g_pumping = 0;
@@ -819,9 +844,14 @@ int kvw_frame_sync_active(void) {
 
 int kvw_wait_frame(double timeout, kvw_frame *frame) {
     if (g_pumping || !g_looper) return 0;
+    /* The looper is polled here first: what was waiting for it is taken as
+       by kvw_pump(), a refresh among it too. */
+    if (g_made_until == 0) kvw_pump();
+    double now = kvw_now();
     /* A refresh from before, whose frame is already on the display: too
-       late to draw for. */
-    if (g_frame_ticked && g_frame.timestamp < kvw_now()) g_frame_ticked = 0;
+       late to draw for. So is one that was in time when it came, with more
+       done since (kvw_pump() was called again later). */
+    if (g_frame_ticked && (g_frame.timestamp < now || kvw_missed(g_frame))) g_frame_ticked = 0;
     if (!g_frame_ticked) {
         if (!kvw_frame_sync_active()) return 0;
         g_pumping = 1;
@@ -843,6 +873,8 @@ int kvw_wait_frame(double timeout, kvw_frame *frame) {
     if (!g_frame_ticked) return 0;
     g_frame_ticked = 0;
     g_frame_taken = g_frame.timestamp;
+    /* From here on its frame is being made. */
+    g_made_until = 0;
     if (frame) *frame = g_frame;
     return 1;
 }
@@ -898,14 +930,18 @@ int kvw_take_frame(kvw_frame *frame) {
     char bytes[64];
     while (read(g_told_fds[0], bytes, sizeof bytes) > 0) {
     }
+    double now = kvw_now();
+    if (g_told_made_until == 0) g_told_made_until = now;
     if (g_told_new) {
         g_told_new = 0;
         g_told_taken = g_told_frame.timestamp;
         /* One whose frame is on the display already is too late to draw
-           for. */
-        if (g_told_frame.timestamp >= kvw_now()) {
+           for. So is one that came while the frame before was still being
+           made (see kvw_missed()). */
+        if (g_told_frame.timestamp >= now && g_told_frame.timestamp - g_told_frame.period >= g_told_made_until) {
             if (frame) *frame = g_told_frame;
             got = 1;
+            g_told_made_until = 0;
         }
     }
     pthread_mutex_unlock(&g_told_lock);

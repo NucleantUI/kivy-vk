@@ -1375,6 +1375,65 @@ def test_native_wait_frame(native: WindowVulkan, display: ModuleType) -> None:
     assert .04 < time.perf_counter() - start < 1
 
 
+def test_native_frame_starts_at_a_refresh(
+        native: WindowVulkan, display: ModuleType) -> None:
+    storage = native._win
+
+    # A frame, which is being made from here on.
+    storage.test_event('frame', .25, .02)
+    assert display.wait_frame(2) is not None
+    # It takes longer than to the next refresh. That one is no start of a
+    # frame: the frame after would start in the middle of it.
+    storage.test_event('frame', .25)
+    start = time.perf_counter()
+    assert display.wait_frame(.05) is None
+    assert .04 < time.perf_counter() - start < 1
+    # The one after is.
+    storage.test_event('frame', .25, .02)
+    start = time.perf_counter()
+    assert display.wait_frame(2) is not None
+    assert .01 < time.perf_counter() - start < 1
+
+    # The same when the system's events were run in between.
+    storage.test_event('frame', .25)
+    while storage.poll() is not False:
+        pass
+    assert display.wait_frame(.05) is None
+    # No frame is being made now: one that comes is the next frame's start,
+    # also before the wait.
+    storage.test_event('frame', .25)
+    assert display.wait_frame(2) is not None
+
+
+def test_native_frame_of_an_async_loop_starts_at_a_refresh(
+        native: WindowVulkan, display: ModuleType) -> None:
+    import select
+    storage = native._win
+    fd = display.frame_fileno()
+    assert fd >= 0
+    display.take_frame()
+
+    def readable(timeout: float = 0) -> bool:
+        return bool(select.select([fd], [], [], timeout)[0])
+
+    # A frame, which is being made from here on.
+    storage.test_event('frame', .01)
+    assert readable(1)
+    assert display.take_frame() is not None
+    # A refresh comes while it is: no start of the next frame.
+    time.sleep(.02)
+    storage.test_event('frame', .01)
+    assert readable(1)
+    assert display.take_frame() is None
+    assert not readable()
+    # The one after is.
+    time.sleep(.02)
+    storage.test_event('frame', .01)
+    assert readable(1)
+    assert display.take_frame() is not None
+    display.wait_frame(0)
+
+
 def test_native_clock_is_ticked_by_the_display(
         native: WindowVulkan, display: ModuleType) -> None:
     from kivy.clock import Clock

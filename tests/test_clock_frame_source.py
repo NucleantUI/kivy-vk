@@ -191,6 +191,40 @@ def test_a_slow_frame_is_a_whole_number_of_refreshes(clock: ClockDisplay) -> Non
     assert clock.frametime == pytest.approx(3 * PERIOD)
 
 
+def test_what_is_scheduled_takes_its_dt_from_the_display(
+        clock: ClockDisplay) -> None:
+    # A frame is started as soon as the one before is made and its refresh
+    # is told, which is late by another time at every frame. That is no part
+    # of the time between two frames: the display shows them a refresh
+    # apart.
+    late = [0., .004, .001, .007, 0., .003]
+
+    class ToldLate(FakeDisplay):
+        def wait_frame(self, timeout: float) -> tuple[float, float] | None:
+            frame = super().wait_frame(timeout)
+            self.time.now += late.pop(0)
+            return frame
+
+    clock.frame_source = ToldLate(clock.fake_time)
+    dts: list[float] = []
+    times: list[float] = []
+    clock.schedule_interval(dts.append, 0)
+    clock.schedule_interval(lambda dt: times.append(clock.get_time()), 0)
+    for _ in range(6):
+        clock.tick()
+    assert dts == [pytest.approx(PERIOD)] * 6
+    assert [b - a for a, b in zip(times, times[1:])] == [
+        pytest.approx(PERIOD)] * 5
+    # What is scheduled now is due by that time too.
+    called: list[float] = []
+    clock.schedule_once(called.append, 2 * PERIOD)
+    late.extend([.006, .002, 0.])
+    clock.tick()
+    assert not called
+    clock.tick()
+    assert called == [pytest.approx(2 * PERIOD)]
+
+
 def test_first_frame_and_a_pause_use_the_measured_time(
         clock: ClockDisplay) -> None:
     clock.frame_source = FakeDisplay(clock.fake_time)
@@ -212,6 +246,8 @@ def test_first_frame_and_a_pause_use_the_measured_time(
     clock.frame_source.wait_frame = far_off
     clock.idle()
     assert clock.frametime == pytest.approx(clock.fake_time.now - before)
+    # The clock's own time is where it is again.
+    assert clock.get_time() == clock.fake_time.now
 
 
 def test_maxfps_below_the_display_skips_refreshes(clock: ClockDisplay) -> None:

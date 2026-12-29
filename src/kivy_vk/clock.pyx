@@ -188,6 +188,11 @@ cdef class DisplayPace:
         # animation has to advance by. Our own when the two do not belong
         # together: the first frame, or after a pause.
         cdef double dt = measured
+        # The clock's time of the frame, which every event takes its own
+        # `dt` from. It moves on by the display's time as well: when this
+        # frame is started says how long the one before took to make, not
+        # how far apart the two are on the display.
+        cdef double tick = current
         cdef double timestamp
         if has_frame:
             timestamp = self.frame.timestamp
@@ -195,10 +200,11 @@ cdef class DisplayPace:
                     fabs(timestamp - self.last - measured) <= \
                     2 * self.frame.period:
                 dt = timestamp - self.last
+                tick = clock._last_tick + dt
             self.last = timestamp
         self.has_last = has_frame
         clock._dt = dt
-        clock._last_tick = current
+        clock._last_tick = tick
         return current
 
     cdef double idle(self, CyClockBase clock) except? -1:

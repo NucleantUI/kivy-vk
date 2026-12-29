@@ -305,7 +305,11 @@ int kvw_frame_sync_active(void);
 /* Does what kvw_pump() does until a display has refreshed since the last
    call, or `timeout` seconds have passed. 1 with `frame` filled. 0 after
    the timeout (the display sleeps), when no window has frame sync on, and
-   when called from inside kvw_pump() (from one of the callbacks). */
+   when called from inside kvw_pump() (from one of the callbacks).
+
+   A frame starts at a refresh. One that came while the frame given before
+   was still being made, which is until kvw_pump() or this is called again,
+   is not given: this waits for the next. */
 int kvw_wait_frame(double timeout, kvw_frame *frame);
 
 /* Ends a wait for the next refresh now, with none: kvw_wait_frame()
@@ -322,7 +326,9 @@ void kvw_interrupt_frame_wait(void);
 int kvw_frame_fd(void);
 
 /* The refresh that came since the last call, without waiting: 1 with
-   `frame` filled, 0 when there is none. Empties kvw_frame_fd(). */
+   `frame` filled, 0 when there is none. Empties kvw_frame_fd(). One that
+   came while the frame given before was still being made, which is until
+   this is called again, is not given either (see kvw_wait_frame()). */
 int kvw_take_frame(kvw_frame *frame);
 
 /* MARK: - Tests */
