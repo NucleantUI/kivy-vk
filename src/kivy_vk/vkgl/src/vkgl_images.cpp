@@ -231,7 +231,7 @@ void Context::endExternalDraw(GLuint name, VkImageLayout layout, bool mipmaps) {
 /* Tightly packed RGBA8 rows into `image`, recorded in the frame. */
 bool Context::upload(const uint8_t *rgba, Image &image, int level, int x, int y, int width, int height) {
     ArenaSlot staging;
-    if (!frame.arena.upload(rgba, (size_t)width * height * 4, 4, &staging)) {
+    if (!frame.arena().upload(rgba, (size_t)width * height * 4, 4, &staging)) {
         setError(GL_OUT_OF_MEMORY);
         return false;
     }
@@ -758,7 +758,7 @@ void Context::readPixels(
     const VkDeviceSize byteCount = (VkDeviceSize)copyWidth * copyHeight * 4;
 
     ArenaSlot slot;
-    if (!frame.arena.allocate(byteCount, 4, &slot)) return setError(GL_OUT_OF_MEMORY);
+    if (!frame.arena().allocate(byteCount, 4, &slot)) return setError(GL_OUT_OF_MEMORY);
     frame.endPass();
     VkCommandBuffer cmd = frame.begin();
     frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -780,7 +780,7 @@ void Context::readPixels(
     vkCmdPipelineBarrier(
         cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
     /* Waits; the arena is only rewound, so the copy is still there. */
-    frame.submit();
+    frame.finish();
 
     const int components = format == GL_RGBA ? 4 : 3;
     const size_t rowBytes = ((size_t)width * components + packAlignment - 1) / packAlignment * packAlignment;

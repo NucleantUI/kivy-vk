@@ -150,8 +150,8 @@ int vkgl_texture_info_get(uint32_t name, vkgl_texture_info *out);
 /* Tells the GL side the layout someone else left the texture's image in. */
 void vkgl_texture_set_layout(uint32_t name, uint32_t layout);
 
-/* Submits everything recorded so far and waits for it, so that work
-   submitted by someone else afterwards sees it. */
+/* Submits everything recorded so far, so that work submitted by someone
+   else afterwards comes after it on the queue. Does not wait for the GPU. */
 void vkgl_flush_pending(void);
 
 /* MARK: - Drawing into a texture from outside (Skia) */

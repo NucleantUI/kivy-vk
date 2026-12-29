@@ -11,11 +11,12 @@
  *
  * Present, with a window:
  *
- *   acquire (signals acquireSemaphore)
+ *   acquire (signals the frame slot's acquire semaphore)
  *   blit framebuffer 0 into the image, leave it PRESENT_SRC
- *   submit, waiting on acquireSemaphore, signalling renderSemaphore; as every
- *     submit, this waits for its fence
- *   vkQueuePresentKHR, waiting on renderSemaphore
+ *   submit, waiting on that semaphore, signalling the image's render
+ *     semaphore; as every submit, this does not wait for the GPU
+ *   vkQueuePresentKHR, waiting on the render semaphore
+ *   the frame is over: the next one takes the other slot (Frame::advance)
  *
  * The swapchain is made again when the size changes, when vsync changes, and
  * when acquire or present say it is out of date. While the window has no
@@ -100,13 +101,14 @@ bool Context::attachWindow(Surface &target, void *nativeHandle) {
     VkBool32 supported = VK_FALSE;
     VkSemaphoreCreateInfo semaphoreInfo{};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    const bool ok =
+    bool ok =
         platform::createSurface(device.instance, nativeHandle, &target.vkSurface) == VK_SUCCESS &&
         vkGetPhysicalDeviceSurfaceSupportKHR(
             device.physicalDevice, device.queueFamilyIndex, target.vkSurface, &supported) == VK_SUCCESS &&
-        supported &&
-        vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &target.acquireSemaphore) == VK_SUCCESS &&
-        vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &target.renderSemaphore) == VK_SUCCESS;
+        supported;
+    for (VkSemaphore &semaphore : target.acquireSemaphores) {
+        ok = ok && vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &semaphore) == VK_SUCCESS;
+    }
     if (!ok) {
         setLastError("could not create a Vulkan surface for the window");
         detachWindow(target);
@@ -120,11 +122,11 @@ bool Context::attachWindow(Surface &target, void *nativeHandle) {
 /* The other way: framebuffer 0 is left, shown nowhere. */
 void Context::detachWindow(Surface &target) {
     destroySwapchain(target);
-    if (target.acquireSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target.acquireSemaphore, nullptr);
-    if (target.renderSemaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, target.renderSemaphore, nullptr);
+    for (VkSemaphore &semaphore : target.acquireSemaphores) {
+        if (semaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, semaphore, nullptr);
+        semaphore = VK_NULL_HANDLE;
+    }
     if (target.vkSurface != VK_NULL_HANDLE) vkDestroySurfaceKHR(device.instance, target.vkSurface, nullptr);
-    target.acquireSemaphore = VK_NULL_HANDLE;
-    target.renderSemaphore = VK_NULL_HANDLE;
     target.vkSurface = VK_NULL_HANDLE;
     target.nativeHandle = nullptr;
     target.swapchainStale = false;
@@ -135,8 +137,9 @@ void Context::detachWindow(Surface &target) {
    the address it was at. */
 bool Context::setSurfaceWindow(Surface &target, void *nativeHandle) {
     platform::Scope scope;
-    /* A swapchain image is only written in present, which waits for what it
-       submits: nothing recorded now is for the one that goes. */
+    /* A swapchain image is only written in present, which submits what it
+       records: nothing recorded now is for the one that goes, and the GPU is
+       waited for before the swapchain is destroyed (destroySwapchain). */
     detachWindow(target);
     return !nativeHandle || attachWindow(target, nativeHandle);
 }
@@ -184,7 +187,7 @@ void Context::destroySurface(Surface *target) {
     }
     retireSurfaceImages(*target);
     /* Everything recorded is done with before the swapchain goes. */
-    frame.submit();
+    frame.finish();
     detachWindow(*target);
     delete target;
 }
@@ -194,6 +197,8 @@ void Context::destroySurface(Surface *target) {
 void Context::destroySwapchain(Surface &target) {
     if (target.swapchain == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(device.device);
+    for (VkSemaphore semaphore : target.renderSemaphores) vkDestroySemaphore(device.device, semaphore, nullptr);
+    target.renderSemaphores.clear();
     vkDestroySwapchainKHR(device.device, target.swapchain, nullptr);
     target.swapchain = VK_NULL_HANDLE;
     target.swapchainImages.clear();
@@ -319,6 +324,17 @@ bool Context::makeSwapchain(Surface &target) {
     target.swapchainImages.resize(count);
     vkGetSwapchainImagesKHR(device.device, swapchain, &count, target.swapchainImages.data());
     target.swapchainImages.resize(count);
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    for (uint32_t index = 0; index < count; index++) {
+        VkSemaphore semaphore = VK_NULL_HANDLE;
+        if (vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS) {
+            setLastError("could not create the semaphores of the swapchain");
+            destroySwapchain(target);
+            return false;
+        }
+        target.renderSemaphores.push_back(semaphore);
+    }
     return true;
 }
 
@@ -345,10 +361,14 @@ bool Context::present(Surface &target) {
     frame.endPass();
     if (target.vkSurface == VK_NULL_HANDLE) {
         /* Nothing to show it on: the frame is just finished. */
-        frame.submit();
+        frame.finish();
         return true;
     }
 
+    /* The slot is the frame's own from here on: what the frame before last
+       left on its acquire semaphore is over. */
+    frame.slot();
+    const VkSemaphore acquireSemaphore = target.acquireSemaphores[frame.current];
     uint32_t imageIndex = 0;
     bool acquired = false;
     for (int attempt = 0; attempt < 2 && !acquired; attempt++) {
@@ -357,7 +377,7 @@ bool Context::present(Surface &target) {
             if (!makeSwapchain(target)) break;
         }
         const VkResult result = vkAcquireNextImageKHR(
-            device.device, target.swapchain, UINT64_MAX, target.acquireSemaphore, VK_NULL_HANDLE, &imageIndex);
+            device.device, target.swapchain, UINT64_MAX, acquireSemaphore, VK_NULL_HANDLE, &imageIndex);
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
             /* Suboptimal still shows; a new swapchain comes next frame. Not
                when it is the turning left to the system that is called so:
@@ -372,7 +392,7 @@ bool Context::present(Surface &target) {
         }
     }
     if (!acquired || !target.color) {
-        frame.submit();
+        frame.finish();
         return false;
     }
 
@@ -410,7 +430,7 @@ bool Context::present(Surface &target) {
     if (target.captureNext) {
         target.captureNext = false;
         capturing = target.swapchainReadable && fourBytes &&
-                    frame.arena.allocate((VkDeviceSize)shownWidth * shownHeight * 4, 4, &capture);
+                    frame.arena().allocate((VkDeviceSize)shownWidth * shownHeight * 4, 4, &capture);
     }
     if (capturing) {
         swapchainBarrier(
@@ -443,10 +463,14 @@ bool Context::present(Surface &target) {
     }
 
     SubmitSync sync;
-    sync.wait = target.acquireSemaphore;
-    sync.signal = target.renderSemaphore;
-    /* Waits; the arena is only rewound, so the copy is still there. */
-    frame.submit(&sync);
+    sync.wait = acquireSemaphore;
+    sync.signal = target.renderSemaphores[imageIndex];
+    if (capturing) {
+        /* Waits; the arena is only rewound, so the copy is still there. */
+        frame.finish(&sync);
+    } else {
+        frame.submit(&sync);
+    }
 
     if (capturing) {
         target.capturedWidth = (int)shownWidth;
@@ -462,11 +486,12 @@ bool Context::present(Surface &target) {
     VkPresentInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     info.waitSemaphoreCount = 1;
-    info.pWaitSemaphores = &target.renderSemaphore;
+    info.pWaitSemaphores = &target.renderSemaphores[imageIndex];
     info.swapchainCount = 1;
     info.pSwapchains = &target.swapchain;
     info.pImageIndices = &imageIndex;
     const VkResult result = vkQueuePresentKHR(device.queue, &info);
+    frame.advance();
     if (result == VK_ERROR_OUT_OF_DATE_KHR || (result == VK_SUBOPTIMAL_KHR && !target.turnedBySystem)) {
         target.swapchainStale = true;
     } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {

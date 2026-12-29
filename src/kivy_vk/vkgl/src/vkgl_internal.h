@@ -19,8 +19,10 @@
  *
  * Rules that hold everywhere:
  *
- *   - A submit waits for its fence. Between two submits nothing is in
- *     flight, so the arena can be rewound and retired objects destroyed.
+ *   - A submit does not wait for the GPU. What it reads belongs to one of
+ *     two frame slots, rewound when the slot is taken again; retired
+ *     objects are destroyed once every submit that can refer to them is
+ *     finished. Only Frame::finish() waits (vkgl_frame.cpp).
  *   - No y flip: GL's window row 0 and the image's row 0 are the same row.
  *     Front faces are inverted to make up for it; present flips. The one
  *     exception is a target of the direct part, stored the other way up
@@ -423,7 +425,8 @@ struct ArenaSlot {
 };
 
 /* Host-visible memory for everything streamed in a frame: vertex and index
-   data, uniform blocks, texture uploads, read backs. Rewound at each submit. */
+   data, uniform blocks, texture uploads, read backs. Rewound when its frame
+   slot is taken again. */
 struct StreamArena {
     static constexpr VkDeviceSize kChunkSize = 4 * 1024 * 1024;
 
@@ -452,33 +455,92 @@ struct SubmitSync {
     VkSemaphore signal = VK_NULL_HANDLE;
 };
 
-struct Frame {
-    const Device *device = nullptr;
+/* One submit: its command buffer, and the fence that says the GPU is done
+   with it. */
+struct Submission {
     VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    bool recording = false;
-    /* The framebuffer of the render pass that is open, if one is. */
-    VkFramebuffer passFramebuffer = VK_NULL_HANDLE;
+    /* Its place among all submits. */
+    uint64_t serial = 0;
+    /* Submitted, and not seen finished. */
+    bool pending = false;
+};
+
+/* What a frame leaves in flight: its submits, and what they read. */
+struct FrameSlot {
+    std::vector<Submission> submissions;
+    /* How many of them the frame has submitted. */
+    size_t used = 0;
     StreamArena arena;
     std::vector<VkDescriptorPool> pools;
     size_t currentPool = 0;
     /* Buffer version to where it sits in the arena this frame. */
     std::unordered_map<uint64_t, ArenaSlot> uploadedBuffers;
-    /* What to destroy once nothing recorded can refer to it. */
-    std::vector<std::function<void()>> retired;
+    /* Nothing of the frame it held before is left in it. */
+    bool rewound = true;
+};
+
+struct Frame {
+    /* Frames in flight: a frame is recorded while the GPU still works on
+       the one before. */
+    static constexpr size_t kSlots = 2;
+    /* A frame that has submitted this often waits for the GPU (finish). */
+    static constexpr size_t kSubmitsAFrame = 32;
+
+    const Device *device = nullptr;
+    FrameSlot slots[kSlots];
+    /* The slot of the frame being recorded. */
+    size_t current = 0;
+    /* The one being recorded into: begin() says which. */
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    bool recording = false;
+    /* The framebuffer of the render pass that is open, if one is. */
+    VkFramebuffer passFramebuffer = VK_NULL_HANDLE;
+    /* How many submits there were. */
+    uint64_t submitted = 0;
+    /* What to destroy, each once the submit it names and every one before
+       it are finished. */
+    std::vector<std::pair<uint64_t, std::function<void()>>> retired;
     /* Render passes by (color format, depth/stencil format). */
     std::map<std::pair<int, int>, VkRenderPass> renderPasses;
+    /* Fences to wait for or reset in one call. */
+    std::vector<VkFence> fences;
 
     bool create(const Device &device, std::string &error);
     void destroy();
 
+    /* The slot of this frame, rewound. Its first use in a frame waits for
+       the frame before last, whose slot it was: that is the only wait a
+       frame has. */
+    FrameSlot &slot();
+    StreamArena &arena() { return slot().arena; }
+    std::unordered_map<uint64_t, ArenaSlot> &uploadedBuffers() { return slot().uploadedBuffers; }
+
     /* The command buffer, begun if it wasn't. */
     VkCommandBuffer begin();
-    /* Ends the pass, submits, waits, then rewinds and destroys what was
-       retired. Does nothing but the last part when nothing was recorded. */
+    /* Ends the pass and submits. Doesn't wait: what was streamed and bound
+       stays until the slot is taken again. Does nothing when nothing was
+       recorded. */
     void submit(const SubmitSync *sync = nullptr);
-    /* Runs `release` after the next submit, or now if nothing is recorded. */
+    /* submit(), then waits for everything in flight. After it both slots
+       are rewound and everything retired is destroyed. */
+    void finish(const SubmitSync *sync = nullptr);
+    /* The frame is over: the next one takes the other slot. */
+    void advance();
+    /* Runs `release` once the GPU is done with everything that can refer to
+       what it destroys: what is being recorded and every submit so far. Now,
+       when that is nothing. */
     void retire(std::function<void()> release);
+
+    /* false when there is no memory for another command buffer. */
+    bool addSubmission(FrameSlot &slot);
+    void submitRecorded(const SubmitSync *sync);
+    /* Waits for the slot's submits. */
+    void wait(FrameSlot &slot);
+    /* Only after wait(). */
+    void rewind(FrameSlot &slot);
+    /* Runs what was retired for submits the GPU is done with. Never waits. */
+    void release();
 
     void beginPass(const RenderTarget &target);
     void endPass();
@@ -512,8 +574,13 @@ struct vkgl_surface {
     std::vector<VkImage> swapchainImages;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D swapchainExtent = {0, 0};
-    VkSemaphore acquireSemaphore = VK_NULL_HANDLE;
-    VkSemaphore renderSemaphore = VK_NULL_HANDLE;
+    /* One for each frame slot: the acquire of a frame is waited for by its
+       submit, which is finished when the slot is taken again. */
+    VkSemaphore acquireSemaphores[vkgl::Frame::kSlots] = {};
+    /* One for each swapchain image: signalled by the submit that fills the
+       image, waited for by its present, which is over when the image is
+       acquired again. */
+    std::vector<VkSemaphore> renderSemaphores;
     bool vsync = true;
     /* Make a new swapchain before the next present. */
     bool swapchainStale = false;

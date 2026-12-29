@@ -115,7 +115,7 @@ static void vk_glFlush() {}
 
 static void vk_glFinish() {
     CTX;
-    c->frame.submit();
+    c->frame.finish();
 }
 
 /* MARK: - Buffers */
@@ -860,7 +860,7 @@ void vkgl_shutdown(void) {
     if (!g_context) return;
     Context *context = g_context;
     /* Whoever shares the device goes first: what it holds was made on it. */
-    context->frame.submit();
+    context->frame.finish();
     std::vector<void (*)(void)> callbacks;
     callbacks.swap(shutdownCallbacks());
     for (auto callback : callbacks) callback();

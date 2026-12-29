@@ -35,7 +35,7 @@ cdef bint vulkan_handles(VulkanHandles *out) noexcept nogil
 # False when the texture doesn't exist or has no image yet.
 cdef bint vulkan_texture_info(uint32_t texture, VulkanTextureInfo *out) noexcept nogil
 cdef void vulkan_texture_set_layout(uint32_t texture, uint32_t layout) noexcept nogil
-# Submits what the GL side has recorded and waits for it.
+# Submits what the GL side has recorded. Does not wait for the GPU.
 cdef void vulkan_flush_pending() noexcept nogil
 
 # Drawing into a texture's image from outside, on the same queue (Skia). See

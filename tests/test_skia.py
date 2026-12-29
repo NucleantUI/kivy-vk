@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from kivy.core.image import Image
     from kivy_vk.core.text.text_skia import LabelSkia
     from kivy.core.window import WindowBase
+    from kivy.graphics import Fbo
     from kivy.graphics.texture import Texture
 
 RED = (255, 0, 0)
@@ -97,12 +98,12 @@ def font_of(label: LabelSkia) -> _skia.Font:
     return label._font()
 
 
-def shown(
+def drawn(
         texture: Texture, background: Sequence[float] = (1, 1, 1, 1),
-        offset: float = 0) -> Pixels:
-    # The texture drawn the way a widget draws it, over `background`; rows
-    # from the top of what is shown. With `offset` it is drawn that far
-    # off the pixels, so each pixel shown is between the texture's.
+        offset: float = 0) -> Fbo:
+    # The texture drawn the way a widget draws it, over `background`. With
+    # `offset` it is drawn that far off the pixels, so each pixel shown is
+    # between the texture's. Nothing is read back.
     from kivy.graphics import ClearBuffers, ClearColor, Color, Fbo, Rectangle
     width, height = texture.size
     fbo = Fbo(size=(width, height))
@@ -113,10 +114,22 @@ def shown(
         Rectangle(
             pos=(offset, offset), size=(width, height), texture=texture)
     fbo.draw()
+    return fbo
+
+
+def read(fbo: Fbo) -> Pixels:
+    # Rows from the top of what is shown.
+    width, height = fbo.size
     data = fbo.pixels
     row = width * 4
     rows = [data[y * row:(y + 1) * row] for y in range(height)]
     return Pixels(b''.join(reversed(rows)), width, height)
+
+
+def shown(
+        texture: Texture, background: Sequence[float] = (1, 1, 1, 1),
+        offset: float = 0) -> Pixels:
+    return read(drawn(texture, background, offset))
 
 
 # -- providers
@@ -323,6 +336,24 @@ def test_a_mipmapped_label_is_drawn_like_a_plain_one() -> None:
     assert isinstance(label.texture, TextureRegion)
     assert label.texture.size == plain.texture.size
     assert shown(label.texture).data == shown(plain.texture).data
+
+
+def test_many_texts_drawn_with_nothing_read_back_are_all_there() -> None:
+    # Skia draws each text on the backend's queue, after what the backend
+    # recorded until then (here the Fbo of the text before) is submitted. No
+    # submit waits for the GPU, and there are more of them than a frame
+    # keeps command buffers for.
+    black = (0, 0, 0, 1)
+    labels = []
+    fbos = []
+    for index in range(40):
+        labels.append(core_label(text=f'{index:02d}'))
+        fbos.append(drawn(labels[-1].texture, black))
+    for index in (0, 17, 39):
+        there = read(fbos[index])
+        # The text, white on black, with the greys of its edges.
+        assert len(set(there.data)) > 2
+        assert there.data == shown(labels[index].texture, black).data
 
 
 def test_a_label_widget_shows_its_text() -> None:

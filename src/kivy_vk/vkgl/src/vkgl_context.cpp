@@ -31,7 +31,7 @@ void Context::destroy() {
         device.destroy();
         return;
     }
-    frame.submit();
+    frame.finish();
     vkDeviceWaitIdle(device.device);
 
     directDestroyAll(*this);

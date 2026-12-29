@@ -1485,6 +1485,47 @@ def test_native_refresh_during_a_live_resize_draws_a_frame(
     assert seen == [('windowresized', 1), ('displayframe', 1)]
 
 
+def test_native_frames_are_not_waited_for_and_keep_what_they_draw(
+        native: WindowVulkan) -> None:
+    # A frame is handed to the GPU and the next one is recorded meanwhile,
+    # with its own vertices, uniforms and texture upload; the texture of the
+    # frame before is deleted while that frame may still be drawn. What is
+    # shown in the end is the last frame's.
+    from kivy.graphics import Color, Rectangle
+    from kivy.graphics.texture import Texture
+    surface = native._win.surface
+    width, height = (int(v) for v in native.size)
+    colors = [
+        (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255),
+        (255, 0, 255), (255, 255, 255)]
+    with native.canvas:
+        color = Color(1, 1, 1, 1)
+        rectangle = Rectangle(pos=(0, 0), size=(width, height))
+    try:
+        for rgb in colors:
+            texture = Texture.create(size=(4, 4), colorfmt='rgb')
+            texture.blit_buffer(
+                bytes(rgb) * 16, colorfmt='rgb', bufferfmt='ubyte')
+            rectangle.texture = texture
+            del texture
+            if rgb is colors[-1]:
+                surface.capture_next_present()
+            native.canvas.ask_update()
+            turn(native, 1)
+        shown = surface.captured()
+        if shown is None:
+            pytest.skip('the swapchain cannot be read back here')
+        shown_width, shown_height, pixels = shown
+        middle = ((shown_height // 2) * shown_width + shown_width // 2) * 4
+        for offset in (0, middle, len(pixels) - 4):
+            assert tuple(pixels[offset:offset + 3]) == colors[-1]
+    finally:
+        native.canvas.remove(color)
+        native.canvas.remove(rectangle)
+        native.canvas.ask_update()
+        turn(native)
+
+
 def test_native_frames_are_whole_after_the_swapchain_is_replaced(
         native: WindowVulkan) -> None:
     # Replacing the swapchain, at another size or at the same, leaves the

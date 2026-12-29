@@ -719,7 +719,7 @@ bool writeSets(
         const VkDeviceSize alignment = std::max<VkDeviceSize>(
             16, uniform ? limits.minUniformBufferOffsetAlignment : limits.minStorageBufferOffsetAlignment);
         ArenaSlot slot;
-        if (!ctx.frame.arena.allocate(range, alignment, &slot)) return fail("out of memory for a block") != 0;
+        if (!ctx.frame.arena().allocate(range, alignment, &slot)) return fail("out of memory for a block") != 0;
         std::memset(slot.pointer, 0, range);
         if (given > 0) std::memcpy(slot.pointer, binding->data, std::min(given, range));
         bufferInfos.push_back({slot.buffer, slot.offset, (VkDeviceSize)range});
@@ -1025,7 +1025,7 @@ int drawInto(const vkgl_draw_call *call, bool asStored) {
     if (!attributes.empty()) {
         if (!call->vertices || call->vertex_stride == 0) return fail("draw: the shader reads vertices, and none came");
         vertexCount = call->vertices_size / call->vertex_stride;
-        if (!ctx.frame.arena.upload(call->vertices, call->vertices_size, 16, &vertexSlot)) {
+        if (!ctx.frame.arena().upload(call->vertices, call->vertices_size, 16, &vertexSlot)) {
             return fail("draw: out of memory for the vertices");
         }
     }
@@ -1051,12 +1051,12 @@ int drawInto(const vkgl_draw_call *call, bool asStored) {
         if (!attributes.empty() && highest >= vertexCount) return fail("draw: an index has no vertex");
         if (highest < 0xFFFFu) {
             std::vector<uint16_t> shorts(indices.begin(), indices.end());
-            if (!ctx.frame.arena.upload(shorts.data(), shorts.size() * 2, 4, &indexSlot)) {
+            if (!ctx.frame.arena().upload(shorts.data(), shorts.size() * 2, 4, &indexSlot)) {
                 return fail("draw: out of memory for the indices");
             }
         } else {
             indexType = VK_INDEX_TYPE_UINT32;
-            if (!ctx.frame.arena.upload(indices.data(), indices.size() * 4, 4, &indexSlot)) {
+            if (!ctx.frame.arena().upload(indices.data(), indices.size() * 4, 4, &indexSlot)) {
                 return fail("draw: out of memory for the indices");
             }
         }
@@ -1271,7 +1271,7 @@ int targetRead(vkgl_target *target, void *pixels) {
     Image &image = *target->color;
     const VkDeviceSize byteCount = (VkDeviceSize)image.width * image.height * 4;
     ArenaSlot slot;
-    if (!ctx.frame.arena.allocate(byteCount, 4, &slot)) return fail("out of memory to read the target");
+    if (!ctx.frame.arena().allocate(byteCount, 4, &slot)) return fail("out of memory to read the target");
     ctx.frame.endPass();
     const VkCommandBuffer cmd = ctx.frame.begin();
     ctx.frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -1292,7 +1292,7 @@ int targetRead(vkgl_target *target, void *pixels) {
     vkCmdPipelineBarrier(
         cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
     /* Waits; the arena is only rewound, so the copy is still there. */
-    ctx.frame.submit();
+    ctx.frame.finish();
     std::memcpy(pixels, slot.pointer, (size_t)byteCount);
     return 1;
 }

@@ -276,21 +276,21 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
                 /* The buffer's bytes in the arena, once per frame per version. */
                 const Buffer &buffer = *foundBuffer->second;
                 ArenaSlot uploaded;
-                auto cached = frame.uploadedBuffers.find(buffer.version);
-                if (cached != frame.uploadedBuffers.end()) {
+                auto cached = frame.uploadedBuffers().find(buffer.version);
+                if (cached != frame.uploadedBuffers().end()) {
                     uploaded = cached->second;
                 } else {
-                    if (!frame.arena.upload(buffer.data.data(), buffer.data.size(), 16, &uploaded)) {
+                    if (!frame.arena().upload(buffer.data.data(), buffer.data.size(), 16, &uploaded)) {
                         return setError(GL_OUT_OF_MEMORY);
                     }
-                    frame.uploadedBuffers[buffer.version] = uploaded;
+                    frame.uploadedBuffers()[buffer.version] = uploaded;
                 }
                 const int stride = state.stride != 0 ? state.stride : state.size * componentSize(state.type);
                 inputs.insert(inputs.end(), {(uint32_t)location, (uint32_t)format, (uint32_t)stride, 0u});
                 vertexBuffers.push_back({(uint32_t)location, uploaded.buffer, uploaded.offset + state.offset});
             } else {
                 ArenaSlot uploaded;
-                if (!frame.arena.upload(state.current, 16, 16, &uploaded)) return setError(GL_OUT_OF_MEMORY);
+                if (!frame.arena().upload(state.current, 16, 16, &uploaded)) return setError(GL_OUT_OF_MEMORY);
                 inputs.insert(inputs.end(), {(uint32_t)location, (uint32_t)VK_FORMAT_R32G32B32A32_SFLOAT, 16u, 1u});
                 vertexBuffers.push_back({(uint32_t)location, uploaded.buffer, uploaded.offset});
             }
@@ -307,7 +307,7 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
         const VkDeviceSize alignment =
             std::max<VkDeviceSize>(16, device.properties.limits.minUniformBufferOffsetAlignment);
         ArenaSlot uploaded;
-        if (!frame.arena.upload(program.blockData.data(), (size_t)program.blockSize, alignment, &uploaded)) {
+        if (!frame.arena().upload(program.blockData.data(), (size_t)program.blockSize, alignment, &uploaded)) {
             return setError(GL_OUT_OF_MEMORY);
         }
         bufferInfo = {uploaded.buffer, uploaded.offset, (VkDeviceSize)program.blockSize};
@@ -344,10 +344,10 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
         if (highest < 0xFFFFu) {
             std::vector<uint16_t> shorts(indices->size());
             for (size_t i = 0; i < indices->size(); i++) shorts[i] = (uint16_t)(*indices)[i];
-            if (!frame.arena.upload(shorts.data(), shorts.size() * 2, 4, &indexSlot)) return setError(GL_OUT_OF_MEMORY);
+            if (!frame.arena().upload(shorts.data(), shorts.size() * 2, 4, &indexSlot)) return setError(GL_OUT_OF_MEMORY);
         } else {
             indexType = VK_INDEX_TYPE_UINT32;
-            if (!frame.arena.upload(indices->data(), indices->size() * 4, 4, &indexSlot)) {
+            if (!frame.arena().upload(indices->data(), indices->size() * 4, 4, &indexSlot)) {
                 return setError(GL_OUT_OF_MEMORY);
             }
         }
