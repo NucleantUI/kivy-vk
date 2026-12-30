@@ -222,6 +222,7 @@ static int kvw_character_count(NSString *string, NSUInteger utf16) {
 - (void)testLiveResizeTo:(NSSize)size;
 - (BOOL)ticks;
 - (void)followScreen;
+- (void)askRate;
 - (void)refreshed:(kvw_frame)frame;
 @end
 
@@ -333,6 +334,24 @@ static void kvw_on_teller(void (^block)(void)) {
     });
     CFRunLoopWakeUp(g_teller_loop);
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+}
+
+/* How many frames a second are wanted (kvw_set_frame_rate()). */
+static double g_frame_rate = 0;
+
+/* What a link of `screen` is to tell a second: what is wanted, when the
+   screen has more refreshes than that. 0 for every refresh. */
+static float kvw_link_rate(NSScreen *screen) API_AVAILABLE(macos(14.0)) {
+    double most = (double)screen.maximumFramesPerSecond;
+    if (g_frame_rate > 0 && most > 0 && g_frame_rate < most) return (float)g_frame_rate;
+    return 0;
+}
+
+/* The link is asked for no more than is wanted: one that is to tell every
+   refresh, with a frame made at every second one only, has its turn late
+   whenever that frame takes longer than a refresh. */
+static void kvw_ask_rate(CADisplayLink *link, float rate) API_AVAILABLE(macos(14.0)) {
+    link.preferredFrameRateRange = rate > 0 ? CAFrameRateRangeMake(rate, rate, rate) : CAFrameRateRangeDefault;
 }
 
 @implementation KVWRefreshTeller
@@ -656,7 +675,9 @@ static int kvw_button(NSEvent *event) {
         if (old) kvw_on_teller(^{ [old invalidate]; });
         self.linkedScreen = screen;
         if (!screen) return;
+        float rate = kvw_link_rate(screen);
         CADisplayLink *link = [screen displayLinkWithTarget:self selector:@selector(displayLinkFired:)];
+        kvw_ask_rate(link, rate);
         /* A test makes up the refreshes itself. */
         link.paused = self.testTicks;
         /* The common modes: also while the system tracks the mouse. */
@@ -664,10 +685,23 @@ static int kvw_button(NSEvent *event) {
         self.displayLink = link;
         if (told) {
             CADisplayLink *second = [screen displayLinkWithTarget:g_teller selector:@selector(fired:)];
+            kvw_ask_rate(second, rate);
             second.paused = self.testTicks;
             kvw_on_teller(^{ [second addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode]; });
             self.toldLink = second;
         }
+    }
+}
+
+/* The links there are, asked for what is wanted now. */
+- (void)askRate {
+    if (@available(macOS 14.0, *)) {
+        NSScreen *screen = self.linkedScreen;
+        if (!screen) return;
+        float rate = kvw_link_rate(screen);
+        if (self.displayLink) kvw_ask_rate((CADisplayLink *)self.displayLink, rate);
+        CADisplayLink *second = self.toldLink;
+        if (second) kvw_on_teller(^{ kvw_ask_rate(second, rate); });
     }
 }
 
@@ -1228,6 +1262,11 @@ void kvw_window_set_frame_callback(kvw_window *window, kvw_frame_callback callba
     KVWWindowState *state = kvw_state(window);
     state.frameCallback = callback;
     state.frameUserdata = userdata;
+}
+
+void kvw_set_frame_rate(double fps) {
+    g_frame_rate = fps > 0 ? fps : 0;
+    for (KVWWindowState *state in kvw_windows()) [state askRate];
 }
 
 double kvw_window_refresh_rate(kvw_window *window) {

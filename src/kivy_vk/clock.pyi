@@ -21,8 +21,10 @@ The display is the clock's :attr:`~DisplayClockBehavior.frame_source`, a
 not active, nothing paces the clock: a frame is made at every turn of the
 loop.
 
-``maxfps`` below the display's rate lets refreshes go by; above it, it does
-nothing.
+``maxfps`` below the display's rate is what the display is asked to tell
+its refreshes at, where it can be asked (iOS, macOS); where it cannot, the
+refreshes that are not wanted go by. Above the display's rate, and at 0, it
+does nothing: every refresh is a frame.
 
 The wait and the start of a frame are compiled (Cython), and a display that
 is a :class:`NativeFrameSource` is asked without a call of Python: the wait
@@ -90,6 +92,12 @@ class NativeFrameSource:
 
     The methods of :class:`FrameSource` are made of those five, so it is
     one to Python too.
+
+    A sixth, ``ask_rate``, is for a source that can tell its refreshes at
+    a rate of choice: it is handed the clock's ``maxfps`` when the source
+    is set as a clock's :attr:`~DisplayClockBehavior.frame_source`. As it
+    is, it does nothing, and the clock lets the refreshes it does not want
+    go by.
     '''
 
     @property
@@ -115,7 +123,8 @@ class DisplayClockBehavior:
     def frame_source(self) -> FrameSource | None:
         '''The display that paces the clock: a :class:`NativeFrameSource`,
         or any object that has what :class:`FrameSource` names. ``None``
-        until a window is made.'''
+        until a window is made. Setting it asks a
+        :class:`NativeFrameSource` for the clock's ``maxfps``.'''
 
     @frame_source.setter
     def frame_source(self, source: FrameSource | None) -> None: ...

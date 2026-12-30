@@ -120,6 +120,7 @@ enum { KVW_FINGERS = 32 };
 - (void)keyboardAt:(CGRect)screenFrame;
 - (BOOL)ticks;
 - (void)followScreen;
+- (void)askRate;
 - (void)refreshed:(kvw_frame)frame;
 @end
 
@@ -218,12 +219,27 @@ static kvw_frame kvw_link_frame(CADisplayLink *link) {
     return frame;
 }
 
-/* Every refresh the screen has: without this a link is told 60 a second on
-   a display that has more. */
-static void kvw_use_every_refresh(CADisplayLink *link, UIScreen *screen) {
+/* How many frames a second are wanted (kvw_set_frame_rate()). */
+static double g_frame_rate = 0;
+
+/* What a link of `screen` is to tell a second: what is wanted, and every
+   refresh the screen has when that is not less. On the main thread. */
+static float kvw_link_rate(UIScreen *screen) {
+    float most = (float)screen.maximumFramesPerSecond;
+    if (g_frame_rate > 0 && (most <= 0 || g_frame_rate < most)) return (float)g_frame_rate;
+    return most;
+}
+
+/* The link is asked for it. Without, it is told 60 a second on a display
+   that has more. And it is asked for no more than is wanted: a link that
+   is to tell every refresh, with a frame made at every second one only,
+   has its turn late whenever that frame takes longer than a refresh. */
+static void kvw_ask_rate(CADisplayLink *link, float rate) {
+    if (rate <= 0) return;
     if (@available(iOS 15.0, *)) {
-        float most = (float)screen.maximumFramesPerSecond;
-        if (most > 0) link.preferredFrameRateRange = CAFrameRateRangeMake(most, most, most);
+        link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    } else {
+        link.preferredFramesPerSecond = (NSInteger)(rate + 0.5f);
     }
 }
 
@@ -478,19 +494,30 @@ static void kvw_use_every_refresh(CADisplayLink *link, UIScreen *screen) {
     if (old) kvw_on_teller(^{ [old invalidate]; });
     self.linkedScreen = screen;
     if (!screen) return;
+    float rate = kvw_link_rate(screen);
     CADisplayLink *link = [screen displayLinkWithTarget:self selector:@selector(displayLinkFired:)];
-    kvw_use_every_refresh(link, screen);
+    kvw_ask_rate(link, rate);
     /* A test makes up the refreshes itself. */
     link.paused = self.testTicks;
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     self.displayLink = link;
     if (told) {
         CADisplayLink *second = [screen displayLinkWithTarget:g_teller selector:@selector(fired:)];
-        kvw_use_every_refresh(second, screen);
+        kvw_ask_rate(second, rate);
         second.paused = self.testTicks;
         kvw_on_teller(^{ [second addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode]; });
         self.toldLink = second;
     }
+}
+
+/* The links there are, asked for what is wanted now. */
+- (void)askRate {
+    UIScreen *screen = self.linkedScreen;
+    if (!screen) return;
+    float rate = kvw_link_rate(screen);
+    if (self.displayLink) kvw_ask_rate(self.displayLink, rate);
+    CADisplayLink *second = self.toldLink;
+    if (second) kvw_on_teller(^{ kvw_ask_rate(second, rate); });
 }
 
 - (void)displayLinkFired:(CADisplayLink *)link {
@@ -851,6 +878,11 @@ int kvw_window_set_frame_sync(kvw_window *window, int enabled) {
 double kvw_window_refresh_rate(kvw_window *window) {
     UIScreen *screen = kvw_state(window).window.screen ?: UIScreen.mainScreen;
     return screen ? (double)screen.maximumFramesPerSecond : 0;
+}
+
+void kvw_set_frame_rate(double fps) {
+    g_frame_rate = fps > 0 ? fps : 0;
+    for (KVWWindowState *state in kvw_windows()) [state askRate];
 }
 
 void *kvw_window_surface_handle(kvw_window *window) {

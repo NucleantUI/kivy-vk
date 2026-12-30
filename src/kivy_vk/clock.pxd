@@ -14,3 +14,4 @@ cdef class NativeFrameSource:
     cdef bint take(self, Frame *frame) except -1
     cdef int descriptor(self) except? -1
     cdef int wake(self) except -1
+    cdef int ask_rate(self, double fps) except -1

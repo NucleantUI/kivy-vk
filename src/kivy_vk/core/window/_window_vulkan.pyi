@@ -46,6 +46,10 @@ class DisplayFrames(NativeFrameSource):
     :attr:`~kivy_vk.clock.DisplayClockBehavior.frame_source`. The
     window sets it. It is the five functions below, called from the clock
     without Python.
+
+    It is asked for the clock's ``maxfps``: on iOS and macOS a display that
+    has more refreshes than that tells that many, and the ``period`` of a
+    frame is the time between two of those.
     '''
 
 

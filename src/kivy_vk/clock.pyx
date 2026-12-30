@@ -36,8 +36,8 @@ class FrameSource(Protocol):
 
 
 cdef class NativeFrameSource:
-    # What the clock calls. A source written in Cython overrides these five,
-    # and is a FrameSource to Python by the methods below.
+    # What the clock calls. A source written in Cython overrides the first
+    # five, and is a FrameSource to Python by the methods below.
 
     cdef bint is_active(self) except -1:
         return False
@@ -52,6 +52,13 @@ cdef class NativeFrameSource:
         return -1
 
     cdef int wake(self) except -1:
+        return 0
+
+    cdef int ask_rate(self, double fps) except -1:
+        # The frames a second the clock wants, 0 for all there are. A
+        # source that can tell its refreshes at a rate of choice does;
+        # the refreshes of any other that are not wanted go by
+        # (DisplayPace.skips).
         return 0
 
     @property
@@ -131,12 +138,15 @@ cdef class DisplayPace:
     # again.
     cdef bint repeats
 
-    cdef int set_source(self, object source) except -1:
+    cdef int set_source(self, object source, double fps) except -1:
+        # `fps`: the clock's maxfps.
         self.given = source
         if source is None or isinstance(source, NativeFrameSource):
             self.source = source
         else:
             self.source = _PythonFrameSource(source)
+        if self.source is not None:
+            self.source.ask_rate(fps)
         return 0
 
     cdef double wait_time(self, CyClockBase clock, double limit) except? -1:
@@ -173,7 +183,8 @@ cdef class DisplayPace:
                 return False
 
     cdef bint skips(self, double fps) noexcept:
-        # maxfps is below the display's rate: refreshes go by.
+        # maxfps is below the rate the source tells its refreshes at (one
+        # that could not be asked for less): refreshes go by.
         cdef double gone
         if fps <= 0 or not self.has_last:
             return False
@@ -388,7 +399,7 @@ class DisplayClockBehavior:
 
     @frame_source.setter
     def frame_source(self, source):
-        pace_of(self).set_source(source)
+        pace_of(self).set_source(source, (<CyClockBase?>self)._max_fps)
 
     def idle(self):
         return pace_of(self).idle(self)

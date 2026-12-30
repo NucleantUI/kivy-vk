@@ -123,6 +123,7 @@ cdef extern from "_window_vulkan_implem.h" nogil:
     void kvw_window_set_frame_callback(
         kvw_window *window, kvw_frame_callback callback, void *userdata)
     double kvw_window_refresh_rate(kvw_window *window)
+    void kvw_set_frame_rate(double fps)
     int kvw_frame_sync_active()
     int kvw_wait_frame(double timeout, kvw_frame *frame) nogil
     void kvw_interrupt_frame_wait() nogil
@@ -363,6 +364,10 @@ cdef class DisplayFrames(NativeFrameSource):
 
     cdef int wake(self) except -1:
         kvw_interrupt_frame_wait()
+        return 0
+
+    cdef int ask_rate(self, double fps) except -1:
+        kvw_set_frame_rate(fps)
         return 0
 
 

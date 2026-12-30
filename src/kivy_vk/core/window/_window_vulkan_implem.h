@@ -279,7 +279,7 @@ typedef struct kvw_frame {
     /* When the frame now to be drawn reaches the display, in seconds, on a
        clock of the display's own: only differences mean something. */
     double timestamp;
-    /* From one refresh to the next, in seconds. */
+    /* From one refresh that is told to the next, in seconds. */
     double period;
 } kvw_frame;
 
@@ -297,6 +297,14 @@ void kvw_window_set_frame_callback(kvw_window *window, kvw_frame_callback callba
 
 /* Refreshes a second of the display the window is on; 0 when unknown. */
 double kvw_window_refresh_rate(kvw_window *window);
+
+/* How many frames a second are wanted, of every window. Where the system
+   tells a display's refreshes at a rate of choice (iOS, macOS), a display
+   that has more is asked for this many: no refresh is told that no frame
+   is made for, and `period` of a frame is the time between two that are.
+   0, which it is at first: every refresh. Elsewhere every refresh is told,
+   whatever is wanted. */
+void kvw_set_frame_rate(double fps);
 
 /* 1 while a window with frame sync on exists: there is a display whose
    refreshes kvw_wait_frame() can wait for. */

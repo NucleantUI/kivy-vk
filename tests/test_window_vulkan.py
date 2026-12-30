@@ -1210,6 +1210,52 @@ def test_native_display_clocks_the_window_shown_or_not(
     assert time.perf_counter() - start == pytest.approx(4 * period, rel=.3)
 
 
+def test_native_display_is_asked_for_the_rate_the_clock_wants(
+        native: WindowVulkan) -> None:
+    # A clock that wants half the frames the display has refreshes. Where
+    # the display can be asked (iOS, macOS) it tells that many: none comes
+    # that goes by unused, with its turn taken late by a frame that takes
+    # longer than a refresh to make.
+    if sys.platform == 'android':
+        pytest.skip('Android tells every refresh')
+    from kivy.clock import Clock
+    from kivy_vk.clock import ClockDisplay
+    from kivy_vk.core.window import _window_vulkan
+    rate = native._win.get_refresh_rate()
+    _window_vulkan.wait_frame(1)        # one that had come already
+    if not rate or not _window_vulkan.wait_frame(1):
+        pytest.skip('the display refreshes nothing (it sleeps)')
+
+    def told() -> list[tuple[float, float]]:
+        # The first ones may still be of the rate before.
+        for _ in range(4):
+            _window_vulkan.wait_frame(1)
+        frames = [_window_vulkan.wait_frame(1) for _ in range(4)]
+        if None in frames:
+            pytest.skip('the display refreshes nothing (it sleeps)')
+        return frames
+
+    clock = ClockDisplay()
+    clock._max_fps = rate / 2
+    try:
+        clock.frame_source = Clock.frame_source
+        frames = told()
+        for (before, _), (timestamp, period) in zip(frames, frames[1:]):
+            assert period == pytest.approx(2 / rate, rel=.2)
+            assert timestamp - before == pytest.approx(2 / rate, rel=.2)
+        clock.idle()
+        for _ in range(3):
+            clock.idle()
+            assert clock.frametime == pytest.approx(2 / rate, rel=.2)
+    finally:
+        # What the application's clock wants.
+        Clock.frame_source = Clock.frame_source
+    if Clock._max_fps and Clock._max_fps < rate:
+        return
+    for _, period in told():
+        assert period == pytest.approx(1 / rate, rel=.2)
+
+
 def test_native_async_loop_is_clocked_by_the_display_too(
         native: WindowVulkan) -> None:
     # An async loop cannot stay in the wait for a refresh: its other tasks

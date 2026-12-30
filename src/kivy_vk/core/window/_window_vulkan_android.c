@@ -1081,6 +1081,11 @@ int kvw_window_set_frame_sync(kvw_window *window, int enabled) {
     return 1;
 }
 
+/* The Choreographer tells every refresh, whatever is wanted. */
+void kvw_set_frame_rate(double fps) {
+    (void)fps;
+}
+
 double kvw_window_refresh_rate(kvw_window *window) {
     (void)window;
     int64_t told = atomic_load(&g_vsync_nanos);
