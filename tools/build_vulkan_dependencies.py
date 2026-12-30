@@ -13,7 +13,8 @@
 # They are built here, from the upstream sources in ``UPSTREAM``, under
 # ``$KIVY_DEPS_ROOT/build`` (sources and build trees; ``--clean`` removes a
 # library's tree once it is installed). Needs git, cmake and ninja, and on
-# Apple's platforms Xcode.
+# Apple's platforms Xcode. ``SOURCE_CHANGES`` holds what is changed in a
+# source before it is built.
 #
 # ``--nucleant`` is a shortcut for development and nothing may come to depend
 # on it: it reuses libraries NucleantVulkan has already built from the same
@@ -125,6 +126,40 @@ NUCLEANT_ARCHIVES: dict[str, str] = {
         '213e965facabfc3f3b491400c0b94e18ad27073456cef89c3762a39bcfd51ef6',
     'vulkan-loader-windows-x86_64.artifactbundle.zip':
         '2998de541152fc98ff1881ad10894723c25b1caac3ea4d92ebc14a816223feaa',
+}
+
+
+@dataclass(frozen=True)
+class SourceChange:
+    # A change made to a source of ``UPSTREAM`` before it is built: in
+    # ``path``, ``before``, which the file holds once, becomes ``after``.
+
+    path: str
+    before: str
+    after: str
+
+
+#: What is changed in the sources of ``UPSTREAM`` before they are built.
+#:
+#: MoltenVK: the iOS Simulator's Metal device reports the GPU family Apple 2
+#: whatever it simulates, and MoltenVK allows a draw that starts at a base
+#: vertex or a base instance from Apple 3 on: in the simulator it refuses
+#: them (``VK_ERROR_FEATURE_NOT_PRESENT``), and those are the draws Skia
+#: makes. The simulator's Metal does them all the same, so the simulator's
+#: library allows them. The line is inside MoltenVK's own
+#: ``#if MVK_OS_SIMULATOR``: the library of a device is upstream's.
+SOURCE_CHANGES: dict[str, tuple[SourceChange, ...]] = {
+    'MoltenVK': (
+        SourceChange(
+            path='MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm',
+            before=(
+                '\t_metalFeatures.nativeTextureSwizzle = false;\n'
+                '#endif'),
+            after=(
+                '\t_metalFeatures.nativeTextureSwizzle = false;\n'
+                '\t_metalFeatures.baseVertexInstanceDrawing = true;\n'
+                '#endif')),
+    ),
 }
 
 
@@ -860,6 +895,29 @@ def fetch_source(url: str, ref: str, target: Path, log_path: Path) -> None:
     marker.write_text(wanted)
 
 
+def change_source(name: str, source: Path) -> None:
+    # Makes the changes of ``SOURCE_CHANGES`` to the fetched source ``name``.
+    # A source that has them already is left as it is; one a change does not
+    # fit (another version of it) stops the build.
+    for change in SOURCE_CHANGES.get(name, ()):
+        path = source / change.path
+        before, after = change.before.encode(), change.after.encode()
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            raise DependencyError(
+                '{} has no {} to change'.format(name, change.path))
+        if after in data:
+            continue
+        if data.count(before) != 1:
+            raise DependencyError(
+                '{}: the change to {} does not fit this source (what it '
+                'replaces is there {} times)'.format(
+                    name, change.path, data.count(before)))
+        path.write_bytes(data.replace(before, after))
+        log('changed {} of {}'.format(change.path, name))
+
+
 def read_deps(path: Path) -> dict[str, tuple[str, str]]:
     # {path: (url, revision)} of a ``DEPS`` file: Python syntax, a ``vars``
     # dict and a ``deps`` dict whose values join strings and ``Var('name')``.
@@ -923,6 +981,7 @@ def build_cmake(job: Job, build: CMakeBuild) -> None:
     need_room(root)
 
     fetch_source(url, ref, source, log_path)
+    change_source(build.source, source)
     if build.deps:
         pinned = read_deps(source / 'DEPS')
         for path in build.deps:
@@ -1001,6 +1060,7 @@ def build_moltenvk(job: Job, build: MoltenVKBuild) -> None:
     need_room(root)
 
     fetch_source(url, ref, source, log_path)
+    change_source(build.source, source)
     log('building {} ({}); this one takes a while'.format(
         build.name, source))
     # Its own script: fetches what MoltenVK depends on, at the commits it
