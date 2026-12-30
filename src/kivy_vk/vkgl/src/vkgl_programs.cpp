@@ -261,6 +261,7 @@ void Context::linkProgram(GLuint name) {
 
     destroyPipelineObjects(program);
     program.vertexSource = vertexSource;
+    program.readsRows = glslReadsRows(*fragment);
     program.vertexModule = makeModule(device.device, vertexSPIRV);
     program.fragmentModule = makeModule(device.device, fragmentSPIRV);
     if (program.vertexModule == VK_NULL_HANDLE || program.fragmentModule == VK_NULL_HANDLE) {
@@ -332,6 +333,12 @@ bool Context::makeLayouts(Program &program) {
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &program.setLayout;
+    /* KivyRows of the fragment stage (glslTranslate). */
+    const VkPushConstantRange rows{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(float)};
+    if (program.readsRows) {
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &rows;
+    }
     if (vkCreatePipelineLayout(device.device, &layoutInfo, nullptr, &program.pipelineLayout) != VK_SUCCESS) {
         program.pipelineLayout = VK_NULL_HANDLE;
         return false;

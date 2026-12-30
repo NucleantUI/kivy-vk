@@ -46,7 +46,9 @@ def device_name() -> str:
 
 
 class VulkanSurface:
-    '''Framebuffer 0: what Kivy draws a window's content into.
+    '''Framebuffer 0: what Kivy draws a window's content into. With a
+    window it is the image the window shows the frame from: nothing is
+    copied to get it on screen, and after :meth:`present` it holds nothing.
 
     :Parameters:
         `width`, `height`: int
@@ -81,7 +83,7 @@ class VulkanSurface:
 
     def set_window(self, native_handle: int = ...) -> None:
         '''Show the surface in another window, or with 0 in none. What was
-        drawn stays.
+        drawn of a frame is lost.
 
         For a window the system takes away and gives back, as Android does
         whenever the app is not in front: also when the one given back is at
@@ -98,16 +100,33 @@ class VulkanSurface:
     def set_vsync(self, vsync: bool) -> None:
         '''Whether :meth:`present` waits for the display. On by default.'''
 
+    def set_readable(self, readable: bool) -> bool:
+        '''Whether ``glReadPixels`` can read framebuffer 0 of a window. Off
+        by default: the window's images are then for the display alone.
+
+        Holds from the next frame on, so ask before the frame that is to be
+        read is drawn. Returns what it was. A surface without a window can
+        always be read.
+        '''
+
     def passes_opened(self) -> int:
         '''For tests: how many render passes were opened on the surface so
         far. A frame has one, whatever is uploaded or drawn into other
         targets between its draws.
         '''
 
+    def planes(self) -> tuple[int, int]:
+        '''For tests: how many of the surface's planes (colour, depth,
+        stencil) the render passes ended on it loaded, and how many they
+        stored, so far, as ``(loaded, stored)``. A frame that clears and
+        draws loads none and stores one: its colour.
+        '''
+
     def capture_next_present(self) -> None:
         '''For tests: make the next :meth:`present` that shows a frame keep
         a copy of the image it hands to the display. :meth:`captured` gives
-        it back.
+        it back. Ask before the frame is drawn: it makes the surface
+        readable (:meth:`set_readable`).
         '''
 
     def captured(self) -> tuple[int, int, bytes] | None:

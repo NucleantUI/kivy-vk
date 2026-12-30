@@ -9,12 +9,15 @@
  *
  * What stays true, so that Kivy sees plain GLES2:
  *
- *   - Framebuffer 0 is an offscreen image owned by a surface. Presenting
- *     copies it to the window's swapchain; a surface made without a window
- *     layer has no swapchain and is what tests use.
- *   - GL's conventions hold: viewport, scissor and glReadPixels count from
- *     the bottom left, the first row uploaded to a texture is its row 0, clip
- *     space y is up. The one flip Vulkan needs happens in present.
+ *   - Framebuffer 0 belongs to a surface. With a window it is the image
+ *     the window shows the frame from, drawn into directly and handed to
+ *     the display by present: as after a swap in GL, what it held is gone
+ *     then, depth and stencil too. A surface made without a window layer
+ *     has an image of its own and is what tests use.
+ *   - GL's conventions hold: viewport, scissor, glReadPixels and
+ *     gl_FragCoord count from the bottom left, the first row uploaded to a
+ *     texture is its row 0, clip space y is up. Where a picture is stored
+ *     the other way up (a window's), the draw is turned over for it.
  *   - Shaders arrive as GLSL ES 1.00 source and are translated and compiled
  *     to SPIR-V at glCompileShader / glLinkProgram.
  *
@@ -74,14 +77,14 @@ typedef struct vkgl_surface vkgl_surface;
 vkgl_surface *vkgl_surface_create(void *native_handle, int width, int height);
 
 /* New size for framebuffer 0 (its content is lost) and, with a window, the
-   swapchain. 1 on success. */
+   swapchain: from the next frame on. 1 on success. */
 int vkgl_surface_resize(vkgl_surface *surface, int width, int height);
 
-/* Another window to show the surface in, or none (NULL): framebuffer 0 and
-   what is in it stay. For a window the system takes away and gives back
-   (Android, whenever the app is not in front), also when the one given back
-   has the handle the one before had. 1 on success; on failure 0, and the
-   surface is shown nowhere. */
+/* Another window to show the surface in, or none (NULL): the surface
+   stays, and what was drawn of a frame is lost. For a window the system
+   takes away and gives back (Android, whenever the app is not in front),
+   also when the one given back has the handle the one before had. 1 on
+   success; on failure 0, and the surface is shown nowhere. */
 int vkgl_surface_set_window(vkgl_surface *surface, void *native_handle);
 
 /* Makes `surface` framebuffer 0 for the GL calls that follow. */
@@ -94,16 +97,31 @@ int vkgl_surface_present(vkgl_surface *surface);
 /* Wait for the display in present (the default) or not. */
 void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync);
 
+/* Whether glReadPixels can read a window's framebuffer 0. Off by default:
+   the window's images are then for the display alone, which is what it can
+   do the most with. From the next frame on (the frame that has its image
+   keeps it); a glReadPixels of framebuffer 0 that comes before is an
+   INVALID_OPERATION. Returns what it was. A surface without a window can
+   always be read. */
+int vkgl_surface_set_readable(vkgl_surface *surface, int readable);
+
 /* For tests. How many render passes were opened on framebuffer 0 so far. A
    frame has one, whatever is uploaded or drawn into other targets between
-   its draws; a GPU that works in tiles loads and stores the whole of
-   framebuffer 0 for each. */
+   its draws; a GPU that works in tiles loads and stores what a pass keeps
+   of framebuffer 0 for each. */
 uint64_t vkgl_surface_passes_opened(vkgl_surface *surface);
+
+/* For tests. How many of framebuffer 0's planes (colour, depth, stencil)
+   the passes that were ended on it loaded, and how many they stored, so
+   far. A frame that clears and draws loads none and stores one: its
+   colour. */
+void vkgl_surface_planes(vkgl_surface *surface, uint64_t *loaded, uint64_t *stored);
 
 /* For tests. The next vkgl_surface_present() that shows a frame keeps a copy
    of the image it hands to the display: the swapchain image, once the frame
    is in it. It is what the display shows, short of the system's own
-   compositing. */
+   compositing. Makes the surface readable (vkgl_surface_set_readable), so
+   ask before the frame is begun. */
 void vkgl_surface_capture_next_present(vkgl_surface *surface);
 
 /* The copy the last captured present kept: 8-bit RGBA, rows from the top of

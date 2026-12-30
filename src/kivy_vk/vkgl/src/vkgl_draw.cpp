@@ -359,9 +359,14 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
     for (const Bound &entry : vertexBuffers) {
         vkCmdBindVertexBuffers(cmd, entry.binding, 1, &entry.buffer, &entry.offset);
     }
-    /* No flip: see vkgl_glsl.cpp. Into a target of the direct part, whose
-       rows run the other way, the vertex stage is the one turned over
-       (pipelineFor), and the viewport is where its rows are. */
+    if (program.readsRows) {
+        const float rows[2] = {target.topDown ? (float)target.color->height : 0.0f, target.topDown ? -1.0f : 1.0f};
+        vkCmdPushConstants(cmd, program.pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(rows), rows);
+    }
+    /* No flip: see vkgl_glsl.cpp. Into a picture whose rows run the other
+       way (a window's image, a target of the direct part), the vertex stage
+       is the one turned over (pipelineFor), and the viewport is where its
+       rows are. */
     VkViewport vkViewport{};
     const float viewportY = (float)(viewport[1] - target.originY);
     const float viewportHeight = (float)std::max(1, (int)viewport[3]);

@@ -458,12 +458,16 @@ class WindowVulkan(WindowBase):
             return
 
         width, height = (int(v) for v in self.size)
-        # Redraw before reading: what the framebuffer holds after a present
-        # is not defined on every backend. (on_draw also makes this window's
-        # surface the one that is read.)
+        # Drawn again to be read: the frame that was shown is the display's
+        # now, and a window's images can be read only when that was asked
+        # for before the frame. (on_draw also makes this window's surface
+        # the one that is read.)
+        surface = self._win.surface
+        was_readable = surface.set_readable(True)
         self.on_draw()
         data = bytearray(
             glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE))
+        surface.set_readable(was_readable)
         # Opaque, like the window itself. Kept as rgba: not every provider
         # saves rgb (img_imageio makes a 32-bit bitmap context of it).
         data[3::4] = b'\xff' * (width * height)

@@ -1010,6 +1010,268 @@ def test_native_presents_the_frame_the_right_way_up(
         turn(native)
 
 
+def _frame(native: WindowVulkan) -> None:
+    # One frame of the window, whatever the loop would have done.
+    native.dispatch('on_draw')
+    native.dispatch('on_flip')
+
+
+def test_native_frame_is_drawn_into_the_image_the_window_shows(
+        native: WindowVulkan) -> None:
+    # Nothing is copied to get a frame on screen, and a frame costs a GPU
+    # that works in tiles one pass that loads nothing and stores the colour:
+    # depth and stencil are there while it is drawn and not kept after.
+    from kivy.graphics import (
+        Color, Rectangle, StencilPop, StencilPush, StencilUnUse, StencilUse)
+    surface = native._win.surface
+    width, height = (int(v) for v in native.size)
+    with native.canvas:
+        instructions = [
+            StencilPush(),
+            Rectangle(pos=(0, 0), size=(width // 2, height)),
+            StencilUse(),
+            Color(0, 1, 0, 1),
+            Rectangle(pos=(0, 0), size=(width, height)),
+            StencilUnUse(),
+            Rectangle(pos=(0, 0), size=(width // 2, height)),
+            StencilPop(),
+        ]
+    try:
+        _frame(native)
+        for _ in range(3):
+            opened = surface.passes_opened()
+            loaded, stored = surface.planes()
+            _frame(native)
+            assert surface.passes_opened() - opened == 1
+            assert surface.planes() == (loaded, stored + 1)
+
+        surface.capture_next_present()
+        opened = surface.passes_opened()
+        loaded, stored = surface.planes()
+        _frame(native)
+        assert surface.passes_opened() - opened == 1
+        assert surface.planes() == (loaded, stored + 1)
+        shown = surface.captured()
+        if shown is None:
+            pytest.skip('the swapchain cannot be read back here')
+        shown_width, shown_height, pixels = shown
+        assert (shown_width, shown_height) == (width, height)
+
+        def at(x: int, y_from_top: int) -> tuple[int, ...]:
+            offset = (y_from_top * shown_width + x) * 4
+            return tuple(pixels[offset:offset + 3])
+
+        # The stencil clipped the fill to the left half.
+        assert at(5, 5) == at(5, height - 5) == (0, 255, 0)
+        assert at(width - 5, 5) == at(width - 5, height - 5) == (0, 0, 0)
+    finally:
+        for instruction in instructions:
+            native.canvas.remove(instruction)
+        native.canvas.ask_update()
+        turn(native)
+
+
+def test_native_frame_keeps_its_stencil_when_its_pass_is_opened_again(
+        native: WindowVulkan) -> None:
+    # A texture that changes after the frame drew it ends the window's pass
+    # in the middle of the frame. That pass stores everything and the one
+    # after it loads everything: the stencil still clips.
+    from kivy.graphics import (
+        Callback, Color, Rectangle, StencilPop, StencilPush, StencilUnUse,
+        StencilUse)
+    from kivy.graphics.texture import Texture
+    surface = native._win.surface
+    width, height = (int(v) for v in native.size)
+    texture = Texture.create(size=(1, 1), colorfmt='rgba')
+    texture.blit_buffer(bytes([255, 255, 255, 255]), colorfmt='rgba')
+
+    def change(instruction: Callback) -> None:
+        texture.blit_buffer(bytes([0, 0, 255, 255]), colorfmt='rgba')
+
+    with native.canvas:
+        instructions = [
+            StencilPush(),
+            Rectangle(pos=(0, 0), size=(width // 2, height)),
+            StencilUse(),
+            Color(1, 1, 1, 1),
+            Rectangle(texture=texture, pos=(0, 0), size=(4, 4)),
+            Callback(change),
+            Rectangle(texture=texture, pos=(0, 0), size=(width, height)),
+            StencilUnUse(),
+            Rectangle(pos=(0, 0), size=(width // 2, height)),
+            StencilPop(),
+        ]
+    try:
+        _frame(native)
+        surface.capture_next_present()
+        opened = surface.passes_opened()
+        loaded, stored = surface.planes()
+        _frame(native)
+        assert surface.passes_opened() - opened == 2
+        assert surface.planes() == (loaded + 3, stored + 3 + 1)
+        shown = surface.captured()
+        if shown is None:
+            pytest.skip('the swapchain cannot be read back here')
+        shown_width, shown_height, pixels = shown
+
+        def at(x: int, y_from_top: int) -> tuple[int, ...]:
+            offset = (y_from_top * shown_width + x) * 4
+            return tuple(pixels[offset:offset + 3])
+
+        assert at(width // 4, height // 2) == (0, 0, 255)
+        assert at(width - 5, height // 2) == (0, 0, 0)
+    finally:
+        for instruction in instructions:
+            native.canvas.remove(instruction)
+        native.canvas.ask_update()
+        turn(native)
+
+
+def test_native_shader_counts_rows_from_the_bottom(
+        native: WindowVulkan) -> None:
+    # The window's image has its top row first, and GL counts from the
+    # bottom: gl_FragCoord.y and dFdy are GL's all the same. Red in the 16
+    # rows at the bottom, green where a row up is one more.
+    from kivy.graphics import Rectangle, RenderContext
+    surface = native._win.surface
+    width, height = (int(v) for v in native.size)
+    rows = RenderContext(
+        use_parent_projection=True, use_parent_modelview=True,
+        use_parent_frag_modelview=True)
+    rows.shader.fs = '''
+#extension GL_OES_standard_derivatives : enable
+$HEADER$
+void main (void){
+    float up = dFdy(gl_FragCoord.y);
+    gl_FragColor = vec4(
+        gl_FragCoord.y < 16.0 ? 1.0 : 0.0, up > 0.5 ? 1.0 : 0.0, 0.0, 1.0);
+}
+'''
+    assert rows.shader.success
+    with rows:
+        Rectangle(pos=(0, 0), size=(width, height))
+    native.canvas.add(rows)
+    try:
+        surface.capture_next_present()
+        _frame(native)
+        shown = surface.captured()
+        if shown is None:
+            pytest.skip('the swapchain cannot be read back here')
+        shown_width, shown_height, pixels = shown
+
+        def at(x: int, y_from_top: int) -> tuple[int, ...]:
+            offset = (y_from_top * shown_width + x) * 4
+            return tuple(pixels[offset:offset + 3])
+
+        assert at(10, height - 1) == at(10, height - 16) == (255, 255, 0)
+        assert at(10, height - 17) == at(10, 0) == (0, 255, 0)
+    finally:
+        native.canvas.remove(rows)
+        native.canvas.ask_update()
+        turn(native)
+
+
+def test_native_window_is_read_only_when_that_was_asked_for(
+        native: WindowVulkan) -> None:
+    # A window's images are the display's alone, unless the surface was
+    # made readable before the frame.
+    from kivy.graphics import Color, Rectangle
+    from kivy.graphics.opengl import (
+        GL_INVALID_OPERATION, GL_NO_ERROR, GL_RGBA, GL_UNSIGNED_BYTE,
+        glGetError, glReadPixels)
+    surface = native._win.surface
+    with native.canvas:
+        instructions = [
+            Color(1, 0, 0, 1), Rectangle(pos=(0, 0), size=native.size)]
+    try:
+        turn(native)
+        surface.set_readable(False)
+        while glGetError() != GL_NO_ERROR:
+            pass
+        native.dispatch('on_draw')
+        glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE)
+        assert glGetError() == GL_INVALID_OPERATION
+        native.dispatch('on_flip')
+
+        assert surface.set_readable(True) is False
+        native.dispatch('on_draw')
+        assert tuple(glReadPixels(
+            2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE)) == (255, 0, 0, 255)
+        assert glGetError() == GL_NO_ERROR
+        native.dispatch('on_flip')
+        assert surface.set_readable(False) is True
+    finally:
+        surface.set_readable(False)
+        for instruction in instructions:
+            native.canvas.remove(instruction)
+        native.canvas.ask_update()
+        turn(native)
+
+
+def test_native_frame_nothing_was_drawn_in_is_black(
+        native: WindowVulkan) -> None:
+    storage = native._win
+    storage.make_current()
+    storage.surface.capture_next_present()
+    storage.flip()
+    shown = storage.surface.captured()
+    if shown is None:
+        pytest.skip('the swapchain cannot be read back here')
+    _, _, pixels = shown
+    assert tuple(pixels[:4]) == tuple(pixels[-4:]) == (0, 0, 0, 255)
+    native.canvas.ask_update()
+    turn(native)
+
+
+def _layer_of(window: int) -> int:
+    # What a surface of an NSWindow is made on: its content view's layer.
+    from ctypes.util import find_library
+    objc = ctypes.CDLL(find_library('objc'))
+    objc.sel_registerName.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    send = objc.objc_msgSend
+    send.restype = ctypes.c_void_p
+    send.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    view = send(window, objc.sel_registerName(b'contentView'))
+    return send(view, objc.sel_registerName(b'layer'))
+
+
+@pytest.mark.skipif(
+    sys.platform != 'darwin', reason='takes the window\'s layer from AppKit')
+def test_native_surface_loses_its_window_in_the_middle_of_a_frame(
+        native: WindowVulkan) -> None:
+    # What a phone does to an app that is not in front. The frame was begun
+    # in an image of the window: it goes on in an image of the surface's
+    # own, shown nowhere, and the window that comes back is drawn into
+    # again.
+    from kivy.graphics.opengl import (
+        GL_COLOR_BUFFER_BIT, GL_NO_ERROR, GL_RGBA, GL_UNSIGNED_BYTE, glClear,
+        glClearColor, glGetError, glReadPixels)
+    storage = native._win
+    surface = storage.surface
+    handle = _layer_of(storage.get_native_handle())
+    storage.make_current()
+    try:
+        glClearColor(1, 0, 0, 1)
+        glClear(GL_COLOR_BUFFER_BIT)
+        surface.set_window(0)
+        assert not surface.has_window
+        glClearColor(0, 1, 0, 1)
+        glClear(GL_COLOR_BUFFER_BIT)
+        assert tuple(glReadPixels(
+            2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE)) == (0, 255, 0, 255)
+        assert glGetError() == GL_NO_ERROR
+        assert surface.present() is True
+    finally:
+        surface.set_window(handle)
+    assert surface.has_window
+    size, start, end = _clear_and_show(storage, (0, 0, 1, 1))
+    assert size == tuple(storage.window_pixel_size)
+    assert start == end == (0, 0, 255, 255)
+    native.canvas.ask_update()
+    turn(native)
+
+
 def test_native_handle_and_metrics(native: WindowVulkan) -> None:
     win = native._win
     assert native.native_handle
@@ -1111,9 +1373,11 @@ def _clear_and_show(
     from kivy.graphics.opengl import (
         GL_COLOR_BUFFER_BIT, glClear, glClearColor)
     storage.make_current()
+    # Asked for before the frame is begun: its image is then one that can
+    # be read.
+    storage.surface.capture_next_present()
     glClearColor(*color)
     glClear(GL_COLOR_BUFFER_BIT)
-    storage.surface.capture_next_present()
     storage.flip()
     shown = storage.surface.captured()
     if shown is None:
@@ -1701,12 +1965,18 @@ def test_two_kivy_windows_side_by_side(
             target.dispatch('on_draw')
             return tuple(glReadPixels(2, 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE))
 
-        # Drawn in turn, each into its own surface.
+        # Drawn in turn, each into its own surface. A window's picture is
+        # read only when that was asked for before its frame.
+        readable = [
+            target._win.surface.set_readable(True)
+            for target in (first, second)]
         assert pixel(second) == (0, 0, 255, 255)
         assert pixel(first) == (255, 0, 0, 255)
         assert pixel(second) == (0, 0, 255, 255)
         second.dispatch('on_flip')
         first.dispatch('on_flip')
+        for target, was in zip((first, second), readable):
+            target._win.surface.set_readable(was)
 
         # An event of the second window is the second window's.
         seen = []

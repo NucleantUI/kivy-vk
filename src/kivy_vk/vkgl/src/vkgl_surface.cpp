@@ -1,29 +1,41 @@
 /*
  * vkgl_surface.cpp - framebuffer 0, and getting it on screen.
  *
- * A surface owns framebuffer 0: an offscreen color image and a depth/stencil
- * image, drawn into like any Fbo. With a window it also owns a swapchain, and
- * present copies the color image into the next swapchain image.
+ * With a window, framebuffer 0 is the window's own picture: the swapchain
+ * image the frame is shown from. The first call of a frame that needs
+ * framebuffer 0 acquires it, the frame draws into it, and present hands it
+ * to the display. Nothing is copied, and nothing is read from it: its images
+ * are for the display alone, unless the surface was made readable.
  *
- * That copy is the one place a y flip happens. The color image holds GL's
- * rows, bottom row first; the screen wants the top row first. So the blit's
- * destination runs from the bottom up.
+ * A swapchain image's first row is the top of the picture, where GL has the
+ * bottom: GL's draws are turned over for it, as they are for a target of the
+ * direct part (RenderTarget::topDown).
  *
- * Present, with a window:
+ * A frame, with a window:
  *
- *   acquire (signals the frame slot's acquire semaphore)
- *   blit framebuffer 0 into the image, leave it PRESENT_SRC: recorded
- *     after the window's pass, in the same part of the frame
- *   submit, waiting on that semaphore, signalling the image's render
- *     semaphore; as every submit, this does not wait for the GPU
+ *   acquire (signals the frame slot's acquire semaphore), at the first
+ *     clear or draw into framebuffer 0
+ *   the window's pass, into the image; the first submit that holds some of
+ *     it waits on that semaphore
+ *   present: the pass ends as the frame's last (depth and stencil are not
+ *     stored), the image goes to PRESENT_SRC; the submit signals the
+ *     image's render semaphore and, as every submit, does not wait for the
+ *     GPU
  *   vkQueuePresentKHR, waiting on the render semaphore
  *   the frame is over: the next one takes the other slot (Frame::advance)
  *
- * The swapchain is made again when the size changes, when vsync changes, and
- * when acquire or present say it is out of date. While the window has no
- * area (minimized) there is none, and frames are submitted but not shown.
+ * Without an image to draw into (a surface made with no window, a window
+ * with no area, one the system took away), framebuffer 0 is an image of the
+ * surface's own, stored GL's way, and present only ends the frame.
  *
- * The window can go and another one come while framebuffer 0 stays (Android
+ * Either way framebuffer 0 has a depth/stencil image. What that holds is
+ * gone after present, as GL has it after a swap.
+ *
+ * The swapchain has the size the app gave the surface. It is made again when
+ * that changes, when vsync or readable changes, and when acquire or present
+ * say it is out of date.
+ *
+ * The window can go and another one come while the surface stays (Android
  * takes an app's window away whenever the app is not in front): see
  * setSurfaceWindow.
  */
@@ -37,37 +49,72 @@ namespace vkgl {
 
 /* MARK: - Framebuffer 0's images */
 
-bool Context::makeSurfaceImages(Surface &target, int width, int height) {
-    width = std::max(1, std::min(width, kMaxTextureSize));
-    height = std::max(1, std::min(height, kMaxTextureSize));
-    Image *color = Image::create(device, width, height, kColorFormat, 1, kColorUsage, VK_IMAGE_ASPECT_COLOR_BIT);
-    Image *depthStencil = makeDepthStencilImage(width, height);
-    if (!color || !depthStencil) {
-        if (color) color->destroy(device);
-        if (depthStencil) depthStencil->destroy(device);
+static void retireFramebuffer(Context &context, VkFramebuffer &framebuffer) {
+    if (framebuffer == VK_NULL_HANDLE) return;
+    const VkFramebuffer old = framebuffer;
+    const VkDevice owner = context.device.device;
+    context.frame.endPassOn(old);
+    context.frame.retire([owner, old] { vkDestroyFramebuffer(owner, old, nullptr); });
+    framebuffer = VK_NULL_HANDLE;
+}
+
+/* Every framebuffer made with the depth/stencil image. */
+void Context::retireSurfaceFramebuffers(Surface &target) {
+    retireFramebuffer(*this, target.vkFramebuffer);
+    for (VkFramebuffer &framebuffer : target.swapchainFramebuffers) retireFramebuffer(*this, framebuffer);
+}
+
+/* The surface's own images; the swapchain's stay (destroySwapchain). */
+void Context::retireSurfaceImages(Surface &target) {
+    retireSurfaceFramebuffers(target);
+    retireImage(target.color);
+    retireImage(target.depthStencil);
+    target.color = nullptr;
+    target.depthStencil = nullptr;
+}
+
+bool Context::surfaceTarget(Surface &target, RenderTarget *out) {
+    Image *color = nullptr;
+    VkFramebuffer *framebuffer = nullptr;
+    if (acquireImage(target)) {
+        color = target.swapchainImages[target.imageIndex];
+        framebuffer = &target.swapchainFramebuffers[target.imageIndex];
+    } else {
+        if (target.color && (target.color->width != target.width || target.color->height != target.height)) {
+            retireFramebuffer(*this, target.vkFramebuffer);
+            retireImage(target.color);
+            target.color = nullptr;
+        }
+        if (!target.color) {
+            target.color = Image::create(
+                device, target.width, target.height, kColorFormat, 1, kColorUsage, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+        color = target.color;
+        framebuffer = &target.vkFramebuffer;
+    }
+    if (color && target.depthStencil &&
+        (target.depthStencil->width != color->width || target.depthStencil->height != color->height)) {
+        retireSurfaceFramebuffers(target);
+        retireImage(target.depthStencil);
+        target.depthStencil = nullptr;
+    }
+    if (color && !target.depthStencil) target.depthStencil = makeDepthStencilImage(color->width, color->height);
+    if (!color || !target.depthStencil) {
         setLastError("could not allocate framebuffer 0");
         return false;
     }
-    target.color = color;
-    target.depthStencil = depthStencil;
-    target.vkFramebuffer = VK_NULL_HANDLE;
-    target.width = width;
-    target.height = height;
+    const VkRenderPass pass = frame.renderPass(color->format, target.depthStencil->format);
+    if (pass == VK_NULL_HANDLE) return false;
+    if (*framebuffer == VK_NULL_HANDLE) *framebuffer = makeVkFramebuffer(pass, *color, target.depthStencil);
+    if (*framebuffer == VK_NULL_HANDLE) return false;
+    out->color = color;
+    out->depthStencil = target.depthStencil;
+    out->framebuffer = *framebuffer;
+    out->renderPass = pass;
+    out->window = true;
+    out->counts = &target.counts;
+    out->topDown = color->swapchain;
     return true;
-}
-
-void Context::retireSurfaceImages(Surface &target) {
-    if (target.vkFramebuffer != VK_NULL_HANDLE) {
-        const VkFramebuffer old = target.vkFramebuffer;
-        const VkDevice owner = device.device;
-        frame.endPassOn(old);
-        frame.retire([owner, old] { vkDestroyFramebuffer(owner, old, nullptr); });
-    }
-    retireImage(target.color);
-    retireImage(target.depthStencil);
-    target.vkFramebuffer = VK_NULL_HANDLE;
-    target.color = nullptr;
-    target.depthStencil = nullptr;
 }
 
 /* MARK: - Surfaces */
@@ -75,14 +122,12 @@ void Context::retireSurfaceImages(Surface &target) {
 Surface *Context::createSurface(void *nativeHandle, int width, int height) {
     platform::Scope scope;
     std::unique_ptr<Surface> created(new Surface());
-    if (!makeSurfaceImages(*created, width, height)) return nullptr;
+    created->width = std::max(1, std::min(width, kMaxTextureSize));
+    created->height = std::max(1, std::min(height, kMaxTextureSize));
     created->viewport[2] = created->scissorBox[2] = created->width;
     created->viewport[3] = created->scissorBox[3] = created->height;
 
-    if (nativeHandle && !attachWindow(*created, nativeHandle)) {
-        retireSurfaceImages(*created);
-        return nullptr;
-    }
+    if (nativeHandle && !attachWindow(*created, nativeHandle)) return nullptr;
 
     Surface *result = created.release();
     surfaces.push_back(result);
@@ -115,13 +160,20 @@ bool Context::attachWindow(Surface &target, void *nativeHandle) {
         detachWindow(target);
         return false;
     }
-    /* May fail for now (a window with no area yet): present tries again. */
+    /* May fail for now (a window with no area yet): each frame tries again. */
     target.swapchainStale = !makeSwapchain(target);
     return true;
 }
 
-/* The other way: framebuffer 0 is left, shown nowhere. */
+/* The other way: the surface is left, shown nowhere. */
 void Context::detachWindow(Surface &target) {
+    /* A frame begun in an image of this window ends unshown, and what was
+       recorded into the image is done with before the image goes. */
+    if (target.acquired) frame.finish();
+    for (VkSemaphore semaphore : target.acquireSemaphores) {
+        frame.windowWaits.erase(
+            std::remove(frame.windowWaits.begin(), frame.windowWaits.end(), semaphore), frame.windowWaits.end());
+    }
     destroySwapchain(target);
     for (VkSemaphore &semaphore : target.acquireSemaphores) {
         if (semaphore != VK_NULL_HANDLE) vkDestroySemaphore(device.device, semaphore, nullptr);
@@ -131,6 +183,7 @@ void Context::detachWindow(Surface &target) {
     target.vkSurface = VK_NULL_HANDLE;
     target.nativeHandle = nullptr;
     target.swapchainStale = false;
+    target.withoutImage = false;
 }
 
 /* Another window for the surface, or none (nullptr). Always from nothing,
@@ -138,27 +191,30 @@ void Context::detachWindow(Surface &target) {
    the address it was at. */
 bool Context::setSurfaceWindow(Surface &target, void *nativeHandle) {
     platform::Scope scope;
-    /* A swapchain image is only written in present, which submits what it
-       records: nothing recorded now is for the one that goes, and the GPU is
-       waited for before the swapchain is destroyed (destroySwapchain). */
     detachWindow(target);
     return !nativeHandle || attachWindow(target, nativeHandle);
 }
 
 bool Context::resizeSurface(Surface &target, int width, int height) {
     platform::Scope scope;
-    width = std::max(1, std::min(width, kMaxTextureSize));
-    height = std::max(1, std::min(height, kMaxTextureSize));
+    /* The images follow when they are next drawn into (surfaceTarget), the
+       swapchain when its next image is acquired. A frame that has its image
+       already keeps it. */
+    target.width = std::max(1, std::min(width, kMaxTextureSize));
+    target.height = std::max(1, std::min(height, kMaxTextureSize));
     if (target.vkSurface != VK_NULL_HANDLE) target.swapchainStale = true;
-    if (width == target.width && height == target.height && target.color) return true;
-    Surface replacement;
-    if (!makeSurfaceImages(replacement, width, height)) return false;
-    retireSurfaceImages(target);
-    target.color = replacement.color;
-    target.depthStencil = replacement.depthStencil;
-    target.width = replacement.width;
-    target.height = replacement.height;
     return true;
+}
+
+/* The swapchain's images as ones that can be copied from, or as the
+   display's alone. What it was before. */
+bool Context::setSurfaceReadable(Surface &target, bool readable) {
+    const bool before = target.readable;
+    if (before != readable) {
+        target.readable = readable;
+        if (target.vkSurface != VK_NULL_HANDLE) target.swapchainStale = true;
+    }
+    return before;
 }
 
 void Context::makeCurrent(Surface *target) {
@@ -197,12 +253,19 @@ void Context::destroySurface(Surface *target) {
 
 void Context::destroySwapchain(Surface &target) {
     if (target.swapchain == VK_NULL_HANDLE) return;
+    for (VkFramebuffer framebuffer : target.swapchainFramebuffers) frame.endPassOn(framebuffer);
     vkDeviceWaitIdle(device.device);
+    for (VkFramebuffer framebuffer : target.swapchainFramebuffers) {
+        if (framebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device.device, framebuffer, nullptr);
+    }
+    target.swapchainFramebuffers.clear();
+    for (Image *image : target.swapchainImages) image->destroy(device);
+    target.swapchainImages.clear();
     for (VkSemaphore semaphore : target.renderSemaphores) vkDestroySemaphore(device.device, semaphore, nullptr);
     target.renderSemaphores.clear();
     vkDestroySwapchainKHR(device.device, target.swapchain, nullptr);
     target.swapchain = VK_NULL_HANDLE;
-    target.swapchainImages.clear();
+    target.acquired = false;
 }
 
 /* A swapchain for the surface as it is now; the one before is replaced.
@@ -214,14 +277,18 @@ bool Context::makeSwapchain(Surface &target) {
         destroySwapchain(target);
         return false;
     }
-    VkExtent2D extent = capabilities.currentExtent;
-    if (extent.width == UINT32_MAX) {
-        extent.width = std::min(
-            std::max((uint32_t)target.width, capabilities.minImageExtent.width), capabilities.maxImageExtent.width);
-        extent.height = std::min(
-            std::max((uint32_t)target.height, capabilities.minImageExtent.height), capabilities.maxImageExtent.height);
-    }
-    if (extent.width == 0 || extent.height == 0) {
+    /* The size the app gave the surface, which is the size it lays out and
+       draws for: the images are framebuffer 0. Where the window is another
+       size for now, the system fits them to it. (Not currentExtent: Android
+       has it turned to the display's natural orientation while the display
+       is turned, which is not what is drawn.) */
+    const VkExtent2D area = capabilities.currentExtent;
+    VkExtent2D extent{};
+    extent.width = std::min(
+        std::max((uint32_t)target.width, capabilities.minImageExtent.width), capabilities.maxImageExtent.width);
+    extent.height = std::min(
+        std::max((uint32_t)target.height, capabilities.minImageExtent.height), capabilities.maxImageExtent.height);
+    if (area.width == 0 || area.height == 0 || extent.width == 0 || extent.height == 0) {
         destroySwapchain(target);
         return false;
     }
@@ -263,15 +330,13 @@ bool Context::makeSwapchain(Surface &target) {
     uint32_t imageCount = capabilities.minImageCount + 1;
     if (capabilities.maxImageCount > 0) imageCount = std::min(imageCount, capabilities.maxImageCount);
 
-    /* The blit needs TRANSFER_DST besides the usual COLOR_ATTACHMENT. */
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if ((capabilities.supportedUsageFlags & usage) != usage) {
-        setLastError("the window surface cannot be copied to");
-        destroySwapchain(target);
-        return false;
-    }
-    /* TRANSFER_SRC, where there is, lets a test read back what was shown. */
-    target.swapchainReadable = (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    /* Drawn into and shown, nothing else: images the display alone reads
+       are the ones it can do the most with (a CAMetalLayer's framebufferOnly
+       stays on). TRANSFER_SRC, where there is, only for a surface that is
+       to be read back. */
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    target.swapchainReadable =
+        target.readable && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     if (target.swapchainReadable) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -302,7 +367,7 @@ bool Context::makeSwapchain(Surface &target) {
     info.imageArrayLayers = 1;
     info.imageUsage = usage;
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    /* Framebuffer 0 is upright. Where the display is turned against the way
+    /* The picture is upright. Where the display is turned against the way
        it was built (Android: currentTransform says how), the system turns
        the image; handing it over turned already would be drawing it turned. */
     target.turnedBySystem = capabilities.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR &&
@@ -318,53 +383,38 @@ bool Context::makeSwapchain(Surface &target) {
         return false;
     }
     target.swapchain = swapchain;
-    target.swapchainFormat = chosen.format;
-    target.swapchainExtent = extent;
     count = 0;
     vkGetSwapchainImagesKHR(device.device, swapchain, &count, nullptr);
-    target.swapchainImages.resize(count);
-    vkGetSwapchainImagesKHR(device.device, swapchain, &count, target.swapchainImages.data());
-    target.swapchainImages.resize(count);
+    std::vector<VkImage> images(count);
+    vkGetSwapchainImagesKHR(device.device, swapchain, &count, images.data());
+    images.resize(count);
     VkSemaphoreCreateInfo semaphoreInfo{};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
     for (uint32_t index = 0; index < count; index++) {
+        Image *image = Image::wrap(device, images[index], (int)extent.width, (int)extent.height, chosen.format, usage);
         VkSemaphore semaphore = VK_NULL_HANDLE;
-        if (vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS) {
-            setLastError("could not create the semaphores of the swapchain");
+        if (!image || vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &semaphore) != VK_SUCCESS) {
+            if (image) image->destroy(device);
+            setLastError("could not create the views and semaphores of the swapchain");
             destroySwapchain(target);
             return false;
         }
+        target.swapchainImages.push_back(image);
         target.renderSemaphores.push_back(semaphore);
     }
+    target.swapchainFramebuffers.assign(count, VK_NULL_HANDLE);
     return true;
 }
 
-/* MARK: - Present */
+/* MARK: - A frame's image */
 
-static void swapchainBarrier(
-    VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags sourceAccess,
-    VkAccessFlags destinationAccess, VkPipelineStageFlags sourceStage, VkPipelineStageFlags destinationStage) {
-    VkImageMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    barrier.srcAccessMask = sourceAccess;
-    barrier.dstAccessMask = destinationAccess;
-    barrier.oldLayout = from;
-    barrier.newLayout = to;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdPipelineBarrier(cmd, sourceStage, destinationStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
-}
-
-bool Context::present(Surface &target) {
+/* The swapchain image that is framebuffer 0 for this frame: acquired by the
+   first call of the frame that asks, kept until present. false when there is
+   none to draw into. */
+bool Context::acquireImage(Surface &target) {
+    if (target.acquired) return true;
+    if (target.vkSurface == VK_NULL_HANDLE || target.withoutImage) return false;
     platform::Scope scope;
-    frame.endPass(frame.window);
-    if (target.vkSurface == VK_NULL_HANDLE) {
-        /* Nothing to show it on: the frame is just finished. */
-        frame.finish();
-        return true;
-    }
 
     /* The slot is the frame's own from here on: what the frame before last
        left on its acquire semaphore is over. */
@@ -392,57 +442,74 @@ bool Context::present(Surface &target) {
             break;
         }
     }
-    if (!acquired || !target.color) {
-        frame.finish();
+    if (!acquired) {
+        /* Not asked again by every draw of the frame. */
+        target.withoutImage = true;
         return false;
     }
+    target.acquired = true;
+    target.imageIndex = imageIndex;
+    /* What the image held is not wanted: it holds nothing. */
+    target.swapchainImages[imageIndex]->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    frame.windowWaits.push_back(acquireSemaphore);
+    return true;
+}
 
-    const VkImage image = target.swapchainImages[imageIndex];
-    Image &color = *target.color;
-    frame.transition(color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.window);
-    VkCommandBuffer cmd = frame.record(frame.window);
-    /* Every pixel is written: what the image held doesn't matter. The source
-       stage is the one the submit waits for the acquire in. */
-    swapchainBarrier(
-        cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkImageBlit blit{};
-    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = {color.width, color.height, 1};
-    /* Bottom up: GL's first row is the screen's last. */
-    blit.dstOffsets[0] = {0, (int32_t)target.swapchainExtent.height, 0};
-    blit.dstOffsets[1] = {(int32_t)target.swapchainExtent.width, 0, 1};
-    const bool sameSize = (uint32_t)color.width == target.swapchainExtent.width &&
-                          (uint32_t)color.height == target.swapchainExtent.height;
-    vkCmdBlitImage(
-        cmd, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
-        sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+/* MARK: - Present */
 
-    /* A test asked for what is shown: copy the image out before it goes. */
-    const uint32_t shownWidth = target.swapchainExtent.width, shownHeight = target.swapchainExtent.height;
-    const bool swapsRedBlue =
-        target.swapchainFormat == VK_FORMAT_B8G8R8A8_UNORM || target.swapchainFormat == VK_FORMAT_B8G8R8A8_SRGB;
+bool Context::present(Surface &target) {
+    platform::Scope scope;
+    /* A window, and nothing in this frame asked for framebuffer 0: there is
+       still a picture to hand over. */
+    if (!target.acquired && !target.withoutImage) acquireImage(target);
+    target.withoutImage = false;
+    if (!target.acquired) {
+        /* Nothing to show it on: the frame is just finished. */
+        const bool own =
+            target.vkFramebuffer != VK_NULL_HANDLE && frame.window.passFramebuffer == target.vkFramebuffer;
+        frame.endPass(frame.window, own);
+        frame.finish();
+        return target.vkSurface == VK_NULL_HANDLE;
+    }
+
+    const uint32_t imageIndex = target.imageIndex;
+    Image &image = *target.swapchainImages[imageIndex];
+    /* A pass of another surface's is not this frame's to end as its last. */
+    const VkFramebuffer framebuffer = target.swapchainFramebuffers[imageIndex];
+    if (framebuffer == VK_NULL_HANDLE || frame.window.passFramebuffer != framebuffer) frame.endPass(frame.window);
+    if (image.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        /* Nothing was drawn: black, not what the image happens to hold. */
+        RenderTarget empty;
+        if (surfaceTarget(target, &empty)) {
+            PassClear black;
+            black.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+            black.color.float32[3] = 1.0f;
+            frame.beginPass(empty, &black);
+        }
+    }
+    /* The frame's last pass: depth and stencil are not stored. */
+    frame.endPass(frame.window, true);
+
+    /* A test asked for what is shown: copy the image out before it goes. A
+       swapchain that cannot be read yet is one after the next acquire. */
+    const uint32_t shownWidth = (uint32_t)image.width, shownHeight = (uint32_t)image.height;
+    const bool swapsRedBlue = image.format == VK_FORMAT_B8G8R8A8_UNORM || image.format == VK_FORMAT_B8G8R8A8_SRGB;
     const bool fourBytes =
-        swapsRedBlue || target.swapchainFormat == VK_FORMAT_R8G8B8A8_UNORM ||
-        target.swapchainFormat == VK_FORMAT_R8G8B8A8_SRGB;
+        swapsRedBlue || image.format == VK_FORMAT_R8G8B8A8_UNORM || image.format == VK_FORMAT_R8G8B8A8_SRGB;
     ArenaSlot capture;
     bool capturing = false;
-    if (target.captureNext) {
+    if (target.captureNext && target.swapchainReadable) {
         target.captureNext = false;
-        capturing = target.swapchainReadable && fourBytes &&
-                    frame.arena().allocate((VkDeviceSize)shownWidth * shownHeight * 4, 4, &capture);
+        capturing = fourBytes && frame.arena().allocate((VkDeviceSize)shownWidth * shownHeight * 4, 4, &capture);
     }
     if (capturing) {
-        swapchainBarrier(
-            cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT);
+        frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.window);
+        const VkCommandBuffer cmd = frame.record(frame.window);
         VkBufferImageCopy region{};
         region.bufferOffset = capture.offset;
         region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.imageExtent = {shownWidth, shownHeight, 1};
-        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture.buffer, 1, &region);
+        vkCmdCopyImageToBuffer(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, capture.buffer, 1, &region);
         VkBufferMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -454,17 +521,10 @@ bool Context::present(Surface &target) {
         barrier.size = (VkDeviceSize)shownWidth * shownHeight * 4;
         vkCmdPipelineBarrier(
             cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
-        swapchainBarrier(
-            cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_ACCESS_TRANSFER_READ_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-    } else {
-        swapchainBarrier(
-            cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-            VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
     }
+    frame.transition(image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, frame.window);
 
     SubmitSync sync;
-    sync.wait = acquireSemaphore;
     sync.signal = target.renderSemaphores[imageIndex];
     if (capturing) {
         /* Waits; the arena is only rewound, so the copy is still there. */
@@ -492,6 +552,7 @@ bool Context::present(Surface &target) {
     info.pSwapchains = &target.swapchain;
     info.pImageIndices = &imageIndex;
     const VkResult result = vkQueuePresentKHR(device.queue, &info);
+    target.acquired = false;
     frame.advance();
     if (result == VK_ERROR_OUT_OF_DATE_KHR || (result == VK_SUBOPTIMAL_KHR && !target.turnedBySystem)) {
         target.swapchainStale = true;

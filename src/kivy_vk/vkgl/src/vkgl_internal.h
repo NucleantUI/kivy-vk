@@ -26,11 +26,17 @@
  *   - What is drawn into a window's framebuffer 0 is recorded apart from
  *     everything else, and submitted after it: its render pass is not
  *     closed for an upload or for a draw into another target.
- *   - No y flip: GL's window row 0 and the image's row 0 are the same row.
- *     Front faces are inverted to make up for it; present flips. The one
- *     exception is a target of the direct part, stored the other way up
- *     (RenderTarget::topDown), which GL's draws are turned over for.
- *   - Every color image is RGBA8.
+ *   - A window's framebuffer 0 is the swapchain image the frame is shown
+ *     from: nothing is copied to get it on screen. Its pass is begun when it
+ *     ends (Frame::endPass), so that the last one of a frame keeps nothing
+ *     of depth and stencil.
+ *   - No y flip where GL's rows are stored: GL's window row 0 and the
+ *     image's row 0 are the same row, and front faces are inverted to make
+ *     up for it. What is stored the other way up (RenderTarget::topDown: a
+ *     swapchain image, a target of the direct part) GL's draws are turned
+ *     over for.
+ *   - Every color image of ours is RGBA8; a swapchain image is what the
+ *     window takes.
  *   - Cache keys are serial numbers, never addresses.
  */
 
@@ -187,6 +193,8 @@ struct Image {
     /* The round (Frame::round) in which the window's part of the frame
        uses it: draws into it or samples it. */
     uint64_t usedByWindow = 0;
+    /* An image of a swapchain: the window's own, only the view is ours. */
+    bool swapchain = false;
     /* Something outside drawing into this image (a Skia surface); released
        before the image is. */
     void *external = nullptr;
@@ -198,6 +206,9 @@ struct Image {
     static Image *create(
         const Device &device, int width, int height, VkFormat format, int levels,
         VkImageUsageFlags usage, VkImageAspectFlags aspect);
+    /* For an image of a swapchain. nullptr when its view can't be had. */
+    static Image *wrap(
+        const Device &device, VkImage image, int width, int height, VkFormat format, VkImageUsageFlags usage);
     /* Destroys the Vulkan objects and deletes this. */
     void destroy(const Device &device);
 };
@@ -335,6 +346,10 @@ struct GLSLInterface {
         const std::vector<const GLSLShaderSource *> &stages, const std::map<std::string, int> &attributes);
 };
 
+/* The fragment stage reads gl_FragCoord or takes dFdy: what depends on
+   which way the rows of the picture run. */
+bool glslReadsRows(const GLSLShaderSource &fragment);
+
 /* Vulkan GLSL 450 for `shader` as `stage`. */
 std::string glslTranslate(const GLSLInterface &interface, const GLSLShaderSource &shader, GLSLStage stage);
 
@@ -401,6 +416,9 @@ struct Program {
        compiled from when first needed (Context::turnedVertexModule). */
     VkShaderModule vertexModuleTurned = VK_NULL_HANDLE;
     std::string vertexSource;
+    /* The fragment stage reads where a row is (glslReadsRows): each draw
+       tells it which way the rows of its target run. */
+    bool readsRows = false;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     /* Its pipelines, by the state they were made for (vkgl_draw.cpp). */
@@ -408,6 +426,14 @@ struct Program {
 };
 
 /* MARK: - Frame */
+
+/* What the passes on a framebuffer 0 did so far: how many were opened, and
+   how many planes (colour, depth, stencil) they loaded and stored. */
+struct PassCount {
+    uint64_t passes = 0;
+    uint64_t loaded = 0;
+    uint64_t stored = 0;
+};
 
 /* What a render pass draws into. */
 struct RenderTarget {
@@ -418,9 +444,10 @@ struct RenderTarget {
     /* Framebuffer 0 of a window. */
     bool window = false;
     /* Where the passes opened on it are counted, if they are. */
-    uint64_t *passes = nullptr;
-    /* A target of the direct part: its first row is the top of the
-       picture, where everything else GL draws into has the bottom. */
+    PassCount *counts = nullptr;
+    /* Its first row is the top of the picture (a swapchain image, a target
+       of the direct part), where everything else GL draws into has the
+       bottom. */
     bool topDown = false;
     /* Where its bottom left corner is in the pixels GL's viewport and
        scissor box are given in. */
@@ -460,9 +487,9 @@ struct StreamArena {
     void destroy();
 };
 
-/* Semaphores for a submit that feeds a swapchain image. */
+/* What the submit that finishes a swapchain image signals, for its present
+   to wait for. */
 struct SubmitSync {
-    VkSemaphore wait = VK_NULL_HANDLE;
     VkSemaphore signal = VK_NULL_HANDLE;
 };
 
@@ -482,6 +509,10 @@ struct FrameSlot {
     std::vector<Submission> submissions;
     /* How many of them the frame has taken. */
     size_t used = 0;
+    /* The command buffers that passes on a window are recorded in
+       (Recording::passCommands), and how many the frame has taken. */
+    std::vector<VkCommandBuffer> passBuffers;
+    size_t passBuffersUsed = 0;
     StreamArena arena;
     std::vector<VkDescriptorPool> pools;
     size_t currentPool = 0;
@@ -489,6 +520,26 @@ struct FrameSlot {
     std::unordered_map<uint64_t, ArenaSlot> uploadedBuffers;
     /* Nothing of the frame it held before is left in it. */
     bool rewound = true;
+};
+
+/* What a render pass starts from in place of what its images hold. */
+struct PassClear {
+    /* VK_IMAGE_ASPECT_COLOR_BIT, _DEPTH_BIT, _STENCIL_BIT. */
+    VkImageAspectFlags aspects = 0;
+    VkClearColorValue color = {};
+    VkClearDepthStencilValue depthStencil = {1.0f, 0};
+};
+
+/* What a render pass does with what its images hold, by aspect. */
+struct PassOps {
+    /* Starts from the clear values. */
+    VkImageAspectFlags cleared = 0;
+    /* Holds nothing: there is nothing to load. */
+    VkImageAspectFlags fresh = 0;
+    /* Depth and stencil are not kept when the pass ends. */
+    bool dropDepthStencil = false;
+
+    int key() const { return (int)cleared | ((int)fresh << 8) | (dropDepthStencil ? 1 << 16 : 0); }
 };
 
 /* One of the two command buffers a frame records into. */
@@ -499,14 +550,15 @@ struct Recording {
     size_t submission = 0;
     /* The framebuffer of the render pass that is open in it, if one is. */
     VkFramebuffer passFramebuffer = VK_NULL_HANDLE;
-};
-
-/* What a render pass starts from in place of what its images hold. */
-struct PassClear {
-    /* VK_IMAGE_ASPECT_COLOR_BIT, _DEPTH_BIT, _STENCIL_BIT. */
-    VkImageAspectFlags aspects = 0;
-    VkClearColorValue color = {};
-    VkClearDepthStencilValue depthStencil = {1.0f, 0};
+    /* A pass on a window: its draws are recorded in a command buffer of
+       their own, and the pass is begun around them when it ends, which is
+       when it is known what has to be kept of it (Frame::endPass). What it
+       draws into, what it starts from, and what held nothing when it was
+       opened. */
+    VkCommandBuffer passCommands = VK_NULL_HANDLE;
+    RenderTarget passTarget;
+    PassClear passClear;
+    VkImageAspectFlags passFresh = 0;
 };
 
 struct Frame {
@@ -521,15 +573,19 @@ struct Frame {
     /* The slot of the frame being recorded. */
     size_t current = 0;
     /* What is recorded, in two parts that go onto the queue one after the
-       other. `window` holds the draws into a window's framebuffer 0 and its
-       copy to the screen; `ahead` holds everything else: uploads, copies,
-       the passes on other targets. */
+       other. `window` holds the draws into a window's framebuffer 0;
+       `ahead` holds everything else: uploads, copies, the passes on other
+       targets. */
     Recording ahead;
     Recording window;
     /* Counts the submits of the window's part. What that part has used
        since the last one (Image::usedByWindow) is as it found it: nothing
        recorded ahead changes it. */
     uint64_t round = 1;
+    /* What the next submit of the window's part waits for: the acquire of
+       each swapchain image that part draws into for the first time. */
+    std::vector<VkSemaphore> windowWaits;
+    std::vector<VkPipelineStageFlags> waitStages;
     /* How many submits there were. */
     uint64_t submitted = 0;
     /* What to destroy, each once the submit it names and every one before
@@ -537,8 +593,7 @@ struct Frame {
        is still being recorded. */
     static constexpr uint64_t kWithWindow = UINT64_MAX;
     std::vector<std::pair<uint64_t, std::function<void()>>> retired;
-    /* Render passes by (color format, depth/stencil format, the aspects
-       they start cleared). */
+    /* Render passes by (color format, depth/stencil format, PassOps::key). */
     std::map<std::tuple<int, int, int>, VkRenderPass> renderPasses;
     /* Fences to wait for or reset in one call. */
     std::vector<VkFence> fences;
@@ -580,6 +635,9 @@ struct Frame {
     bool addSubmission(FrameSlot &slot);
     /* `sync` is for the last part that goes. */
     void submitRecorded(const SubmitSync *sync, bool withWindow = true);
+    /* A command buffer for the draws of a pass on a window, the slot's
+       next; VK_NULL_HANDLE when there is no memory for another. */
+    VkCommandBuffer passBuffer();
     /* Waits for the slot's submits. */
     void wait(FrameSlot &slot);
     /* Only after wait(). */
@@ -587,16 +645,18 @@ struct Frame {
     /* Runs what was retired for submits the GPU is done with. Never waits. */
     void release();
 
-    /* The command buffer of the target's part, with the target's pass
-       open in it. With `clear`, a pass that this call begins starts from
-       those values and loads nothing: `cleared` says whether it did. */
+    /* The command buffer to record the target's draws in, with the
+       target's pass open. With `clear`, a pass that this call begins starts
+       from those values and loads nothing: `cleared` says whether it did. */
     VkCommandBuffer beginPass(const RenderTarget &target, const PassClear *clear = nullptr, bool *cleared = nullptr);
-    void endPass(Recording &part);
+    /* `last`: nothing draws into the pass's target again before it is
+       presented, so depth and stencil are not kept. */
+    void endPass(Recording &part, bool last = false);
     /* Ends the pass that is open on `framebuffer`, if one is. */
     void endPassOn(VkFramebuffer framebuffer);
     /* VK_NULL_HANDLE on failure. All of one pair of formats are compatible:
        a pipeline or a framebuffer made for one works with the others. */
-    VkRenderPass renderPass(VkFormat color, VkFormat depthStencil, VkImageAspectFlags cleared = 0);
+    VkRenderPass renderPass(VkFormat color, VkFormat depthStencil, const PassOps &ops = PassOps());
     /* A barrier to `layout` for the whole image, if it isn't there,
        recorded in `part` outside its render pass. Ahead of the window's
        part only what that part has not used: else both are submitted
@@ -611,9 +671,14 @@ struct Frame {
 
 /* Framebuffer 0: one per window. The C api's opaque type. */
 struct vkgl_surface {
+    /* Framebuffer 0 where there is no swapchain image to draw into (no
+       window, a window without area): an image of the surface's own, made
+       when it is first drawn into. */
     vkgl::Image *color = nullptr;
-    vkgl::Image *depthStencil = nullptr;
     VkFramebuffer vkFramebuffer = VK_NULL_HANDLE;
+    /* For whichever is drawn into, at its size. */
+    vkgl::Image *depthStencil = nullptr;
+    /* The size the app gave it. */
     int width = 0;
     int height = 0;
     /* GL's viewport and scissor box while this isn't the current surface. */
@@ -624,28 +689,41 @@ struct vkgl_surface {
     void *nativeHandle = nullptr; /* the window's, see platform::createSurface */
     VkSurfaceKHR vkSurface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    std::vector<VkImage> swapchainImages;
-    VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
-    VkExtent2D swapchainExtent = {0, 0};
-    /* One for each frame slot: the acquire of a frame is waited for by its
-       submit, which is finished when the slot is taken again. */
+    std::vector<vkgl::Image *> swapchainImages;
+    /* One for each image, with the depth/stencil image: made when the
+       image is first drawn into. */
+    std::vector<VkFramebuffer> swapchainFramebuffers;
+    /* The swapchain image that is framebuffer 0 until present: acquired by
+       the frame's first call that needs framebuffer 0. */
+    bool acquired = false;
+    uint32_t imageIndex = 0;
+    /* The frame got none (no area, an error): until present its framebuffer
+       0 is the surface's own image, and nothing of it is shown. */
+    bool withoutImage = false;
+    /* One for each frame slot: the acquire of a frame is waited for by the
+       first submit that draws into the image, which is finished when the
+       slot is taken again. */
     VkSemaphore acquireSemaphores[vkgl::Frame::kSlots] = {};
     /* One for each swapchain image: signalled by the submit that fills the
        image, waited for by its present, which is over when the image is
        acquired again. */
     std::vector<VkSemaphore> renderSemaphores;
     bool vsync = true;
-    /* Make a new swapchain before the next present. */
+    /* Make a new swapchain before the next image is acquired. */
     bool swapchainStale = false;
     /* The display is turned, and the system turns what it is handed (see
        makeSwapchain). */
     bool turnedBySystem = false;
 
-    /* For tests, see vkgl_surface_passes_opened. */
-    uint64_t passes = 0;
+    /* For tests, see vkgl_surface_passes_opened and vkgl_surface_planes. */
+    vkgl::PassCount counts;
+
+    /* The swapchain's images are to be ones that can be copied from
+       (vkgl_surface_set_readable), and whether those of this one are. */
+    bool readable = false;
+    bool swapchainReadable = false;
 
     /* For tests, see vkgl_surface_capture_next_present. */
-    bool swapchainReadable = false; /* its images can be copied from */
     bool captureNext = false;
     std::vector<uint8_t> captured;  /* RGBA, the display's first row first */
     int capturedWidth = 0;
@@ -839,7 +917,12 @@ struct Context {
     void makeCurrent(Surface *surface);
     bool present(Surface &surface);
     void destroySurface(Surface *surface);
-    bool makeSurfaceImages(Surface &surface, int width, int height);
+    /* Framebuffer 0 of the surface for this frame, ready to render into:
+       the swapchain image, acquired if it wasn't, or the surface's own. */
+    bool surfaceTarget(Surface &surface, RenderTarget *out);
+    bool acquireImage(Surface &surface);
+    bool setSurfaceReadable(Surface &surface, bool readable);
+    void retireSurfaceFramebuffers(Surface &surface);
     void retireSurfaceImages(Surface &surface);
     bool makeSwapchain(Surface &surface);
     void destroySwapchain(Surface &surface);

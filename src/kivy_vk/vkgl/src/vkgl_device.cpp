@@ -277,12 +277,35 @@ Image *Image::create(
     return image.release();
 }
 
+Image *Image::wrap(
+    const Device &device, VkImage wrapped, int width, int height, VkFormat format, VkImageUsageFlags usage) {
+    std::unique_ptr<Image> image(new Image());
+    image->image = wrapped;
+    image->format = format;
+    image->width = width;
+    image->height = height;
+    image->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    image->usage = usage;
+    image->serial = makeSerial();
+    image->swapchain = true;
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = wrapped;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = format;
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vkCreateImageView(device.device, &viewInfo, nullptr, &image->view) != VK_SUCCESS) return nullptr;
+    return image.release();
+}
+
 void Image::destroy(const Device &device) {
     /* Whatever draws into the image from outside goes first. */
     if (external && releaseExternal) releaseExternal(external);
     external = nullptr;
     if (view != VK_NULL_HANDLE) vkDestroyImageView(device.device, view, nullptr);
-    if (image != VK_NULL_HANDLE) vkDestroyImage(device.device, image, nullptr);
+    /* A swapchain's image goes with its swapchain. */
+    if (image != VK_NULL_HANDLE && !swapchain) vkDestroyImage(device.device, image, nullptr);
     if (memory != VK_NULL_HANDLE) vkFreeMemory(device.device, memory, nullptr);
     delete this;
 }

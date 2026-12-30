@@ -298,6 +298,21 @@ GLSLInterface GLSLInterface::program(
 
 /* MARK: - Translation */
 
+static bool hasWord(const std::string &text, const std::string &word) {
+    const auto partOfName = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) {
+        const size_t end = at + word.size();
+        if ((at == 0 || !partOfName(text[at - 1])) && (end == text.size() || !partOfName(text[end]))) return true;
+    }
+    return false;
+}
+
+bool glslReadsRows(const GLSLShaderSource &fragment) {
+    return hasWord(fragment.text, "gl_FragCoord") || hasWord(fragment.text, "dFdy");
+}
+
 static std::string uniformBlock(const std::vector<GLSLVariable> &uniforms) {
     std::string members;
     for (size_t index = 0; index < uniforms.size(); index++) {
@@ -386,6 +401,16 @@ std::string glslTranslate(const GLSLInterface &interface, const GLSLShaderSource
         } else {
             out += "layout(location = 0) out vec4 kivy_FragColor;\n";
             out += "#define gl_FragColor kivy_FragColor\n";
+        }
+        if (glslReadsRows(shader)) {
+            /* GL counts rows from the bottom of the picture, Vulkan from the
+               first row of the image. `kivy_rows` is (0, 1) where the two
+               are the same row, (height, -1) where the image has the top
+               row first (RenderTarget::topDown): told with each draw. */
+            out += "layout(push_constant) uniform KivyRows { vec2 kivy_rows; };\n";
+            out += "#define gl_FragCoord vec4(gl_FragCoord.x, kivy_rows.x + kivy_rows.y * gl_FragCoord.y, "
+                   "gl_FragCoord.z, gl_FragCoord.w)\n";
+            out += "#define dFdy(value) (kivy_rows.y * dFdy(value))\n";
         }
         out += "#line 1\n";
         out += body;

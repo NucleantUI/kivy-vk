@@ -642,22 +642,7 @@ VkFramebuffer Context::makeVkFramebuffer(VkRenderPass pass, Image &color, Image 
    part that stands in for it. */
 bool Context::currentTarget(RenderTarget *out) {
     if (directTarget(*this, out)) return true;
-    if (boundFramebuffer == 0) {
-        if (!surface || !surface->color || !surface->depthStencil) return false;
-        VkRenderPass pass = frame.renderPass(surface->color->format, surface->depthStencil->format);
-        if (pass == VK_NULL_HANDLE) return false;
-        if (surface->vkFramebuffer == VK_NULL_HANDLE) {
-            surface->vkFramebuffer = makeVkFramebuffer(pass, *surface->color, surface->depthStencil);
-        }
-        if (surface->vkFramebuffer == VK_NULL_HANDLE) return false;
-        out->color = surface->color;
-        out->depthStencil = surface->depthStencil;
-        out->framebuffer = surface->vkFramebuffer;
-        out->renderPass = pass;
-        out->window = true;
-        out->passes = &surface->passes;
-        return true;
-    }
+    if (boundFramebuffer == 0) return surface && surfaceTarget(*surface, out);
     if (checkFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
     auto found = framebuffers.find(boundFramebuffer);
     if (found == framebuffers.end()) return false;
@@ -732,7 +717,7 @@ void Context::clear(GLbitfield mask) {
 
 /* The scissor box when the test is on, else the whole target, cut to the
    target. GL's window y and the image's y count the same rows, so no flip,
-   but for a target of the direct part, whose rows run the other way. */
+   but for a picture whose rows run the other way (RenderTarget::topDown). */
 bool Context::clipRect(const RenderTarget &target, VkRect2D *out) {
     const int height = target.color->height;
     int x0 = 0, y0 = 0, x1 = target.color->width, y1 = height;
@@ -760,6 +745,15 @@ void Context::readPixels(
     if (!currentTarget(&target)) return setError(GL_INVALID_FRAMEBUFFER_OPERATION);
     if (!pixels || width == 0 || height == 0) return;
     Image &image = *target.color;
+    if ((image.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0) {
+        /* A window's own image, made for the display alone. */
+        setLastError(
+            "glReadPixels: the window's framebuffer 0 is read only when the surface was made readable before the "
+            "frame (vkgl_surface_set_readable)");
+        return setError(GL_INVALID_OPERATION);
+    }
+    /* A window's image may have blue first. */
+    const bool swapsRedBlue = image.format == VK_FORMAT_B8G8R8A8_UNORM || image.format == VK_FORMAT_B8G8R8A8_SRGB;
     /* In the target's own pixels, GL's rows counting from the bottom. */
     x -= target.originX;
     y -= target.originY;
@@ -804,13 +798,15 @@ void Context::readPixels(
            run from the top. */
         const uint8_t *s = source + (size_t)(target.topDown ? copyHeight - 1 - row : row) * copyWidth * 4;
         uint8_t *d = destination + (size_t)(y0 - y + row) * rowBytes + (size_t)(x0 - x) * components;
-        if (components == 4) {
+        if (components == 4 && !swapsRedBlue) {
             std::memcpy(d, s, (size_t)copyWidth * 4);
         } else {
+            const int red = swapsRedBlue ? 2 : 0, blue = swapsRedBlue ? 0 : 2;
             for (int i = 0; i < copyWidth; i++) {
-                d[i * 3] = s[i * 4];
-                d[i * 3 + 1] = s[i * 4 + 1];
-                d[i * 3 + 2] = s[i * 4 + 2];
+                d[i * components] = s[i * 4 + red];
+                d[i * components + 1] = s[i * 4 + 1];
+                d[i * components + 2] = s[i * 4 + blue];
+                if (components == 4) d[i * 4 + 3] = s[i * 4 + 3];
             }
         }
     }

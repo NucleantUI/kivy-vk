@@ -1,6 +1,6 @@
 from os import environ
 
-from libc.stdint cimport uintptr_t, uint32_t
+from libc.stdint cimport uintptr_t, uint32_t, uint64_t
 from kivy_vk.graphics.vulkan_backend cimport vkgl
 
 __all__ = ('init', 'shutdown', 'device_name', 'VulkanSurface')
@@ -190,11 +190,24 @@ cdef class VulkanSurface:
             vkgl.vkgl_surface_set_vsync(
                 <vkgl.vkgl_surface *>self._surface, 1 if vsync else 0)
 
+    def set_readable(self, readable):
+        if self._surface == NULL:
+            return False
+        return bool(vkgl.vkgl_surface_set_readable(
+            <vkgl.vkgl_surface *>self._surface, 1 if readable else 0))
+
     def passes_opened(self):
         if self._surface == NULL:
             return 0
         return vkgl.vkgl_surface_passes_opened(
             <vkgl.vkgl_surface *>self._surface)
+
+    def planes(self):
+        cdef uint64_t loaded = 0, stored = 0
+        if self._surface != NULL:
+            vkgl.vkgl_surface_planes(
+                <vkgl.vkgl_surface *>self._surface, &loaded, &stored)
+        return loaded, stored
 
     def capture_next_present(self):
         if self._surface != NULL:

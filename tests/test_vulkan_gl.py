@@ -91,6 +91,23 @@ void main (void){
 '''
 
 
+# Red in the 16 rows at the bottom, green where a row up is one more.
+ROWS_FRAGMENT = b'''
+#extension GL_OES_standard_derivatives : enable
+#ifdef GL_ES
+    precision highp float;
+#endif
+varying vec4 frag_color;
+varying vec2 tex_coord0;
+uniform sampler2D texture0;
+void main (void){
+    float up = dFdy(gl_FragCoord.y);
+    gl_FragColor = vec4(
+        gl_FragCoord.y < 16.0 ? 1.0 : 0.0, up > 0.5 ? 1.0 : 0.0, 0.0, 1.0);
+}
+'''
+
+
 def floats(*values: float) -> bytes:
     return struct.pack('{}f'.format(len(values)), *values)
 
@@ -625,6 +642,96 @@ def test_a_pass_that_a_clear_opens_keeps_what_is_not_cleared(
     assert pixel(10, 10) == GREEN
     assert pixel(50, 10) == GREEN
     assert pixel(50, 50) == BLUE
+
+
+def test_a_frame_stores_its_colour_and_nothing_else(
+        kivy: KivyLikeClient) -> None:
+    # What a GPU that works in tiles is given to do for a frame besides
+    # drawing it: nothing is loaded, and of colour, depth and stencil only
+    # the colour is stored. Depth and stencil are gone after present, as
+    # they are after a swap in GL.
+    program = kivy.kivy_program()
+    kivy.texture(1, 1, [255, 255, 255, 255])
+    for _ in range(2):
+        opened = kivy.surface.passes_opened()
+        loaded, stored = kivy.surface.planes()
+        gl.glClearColor(0, 0, 0, 1)
+        gl.glClear(
+            gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT |
+            gl.GL_STENCIL_BUFFER_BIT)
+        kivy.setup_projection(program, color=(1, 0, 0, 1))
+        kivy.rectangle(program, 0, 0, 32, 32)
+        assert kivy.surface.present() is True
+        assert kivy.surface.passes_opened() - opened == 1
+        assert kivy.surface.planes() == (loaded, stored + 1)
+
+    # And what the frame after does not clear, it does not load either:
+    # there is nothing to.
+    loaded, stored = kivy.surface.planes()
+    gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+    kivy.rectangle(program, 0, 0, 32, 32)
+    assert kivy.surface.present() is True
+    assert kivy.surface.planes() == (loaded, stored + 1)
+    assert kivy.error == gl.GL_NO_ERROR
+
+
+def test_a_pass_that_ends_before_its_frame_keeps_depth_and_stencil(
+        kivy: KivyLikeClient) -> None:
+    # The stencil written before the window's pass is ended in the middle
+    # of a frame (here by a texture that changes after it was drawn) clips
+    # what is drawn after: that pass stores everything, and the one after
+    # loads it.
+    program = kivy.kivy_program()
+    kivy.clear(0, 0, 0, 1)
+    assert kivy.surface.present() is True
+    opened = kivy.surface.passes_opened()
+    loaded, stored = kivy.surface.planes()
+
+    gl.glClearColor(0, 0, 0, 1)
+    gl.glClear(
+        gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT |
+        gl.GL_STENCIL_BUFFER_BIT)
+    kivy.setup_projection(program)
+    kivy.texture(1, 1, [255, 255, 255, 255])
+    gl.glEnable(gl.GL_STENCIL_TEST)
+    gl.glStencilFunc(gl.GL_ALWAYS, 1, 0xFF)
+    gl.glStencilOp(gl.GL_KEEP, gl.GL_KEEP, gl.GL_REPLACE)
+    gl.glColorMask(0, 0, 0, 0)
+    kivy.rectangle(program, 0, 0, 32, 64)
+    gl.glColorMask(1, 1, 1, 1)
+    gl.glStencilFunc(gl.GL_EQUAL, 1, 0xFF)
+    gl.glStencilOp(gl.GL_KEEP, gl.GL_KEEP, gl.GL_KEEP)
+
+    gl.glTexSubImage2D(
+        gl.GL_TEXTURE_2D, 0, 0, 0, 1, 1, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE,
+        bytes([0, 0, 255, 255]))
+    kivy.rectangle(program, 0, 0, 64, 64)
+    gl.glDisable(gl.GL_STENCIL_TEST)
+
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 32) == BLUE
+    assert pixel(50, 32) == BLACK
+    # Two passes: the first stored all three planes, the second loaded
+    # them and, ended by the read, stored them again.
+    assert kivy.surface.passes_opened() - opened == 2
+    assert kivy.surface.planes() == (loaded + 3, stored + 6)
+
+
+def test_a_shader_counts_rows_from_the_bottom(kivy: KivyLikeClient) -> None:
+    # gl_FragCoord.y is 0.5 in the bottom row, and dFdy is what one row up
+    # adds. Red in the 16 rows at the bottom, green where a row up is one
+    # more.
+    kivy.clear(0, 0, 0, 1)
+    program = kivy.kivy_program(fragment=ROWS_FRAGMENT)
+    kivy.setup_projection(program)
+    kivy.rectangle(program, 0, 0, 64, 64)
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 4) == (255, 255, 0, 255)
+    assert pixel(10, 15) == (255, 255, 0, 255)
+    assert pixel(10, 16) == GREEN
+    assert pixel(10, 60) == GREEN
 
 
 def test_stencil_push_use_like_kivy_clips_drawing(

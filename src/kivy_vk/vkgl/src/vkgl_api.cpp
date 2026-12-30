@@ -914,10 +914,22 @@ void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync) {
     surface->swapchainStale = true;
 }
 
-uint64_t vkgl_surface_passes_opened(vkgl_surface *surface) { return surface ? surface->passes : 0; }
+int vkgl_surface_set_readable(vkgl_surface *surface, int readable) {
+    if (!g_context || !surface) return 0;
+    return g_context->setSurfaceReadable(*surface, readable != 0) ? 1 : 0;
+}
+
+uint64_t vkgl_surface_passes_opened(vkgl_surface *surface) { return surface ? surface->counts.passes : 0; }
+
+void vkgl_surface_planes(vkgl_surface *surface, uint64_t *loaded, uint64_t *stored) {
+    if (loaded) *loaded = surface ? surface->counts.loaded : 0;
+    if (stored) *stored = surface ? surface->counts.stored : 0;
+}
 
 void vkgl_surface_capture_next_present(vkgl_surface *surface) {
-    if (!surface) return;
+    if (!g_context || !surface) return;
+    /* The copy is made from the image itself. */
+    g_context->setSurfaceReadable(*surface, true);
     surface->captureNext = true;
     surface->captured.clear();
     surface->capturedWidth = surface->capturedHeight = 0;
