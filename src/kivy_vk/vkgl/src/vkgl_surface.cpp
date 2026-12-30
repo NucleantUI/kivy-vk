@@ -12,7 +12,8 @@
  * Present, with a window:
  *
  *   acquire (signals the frame slot's acquire semaphore)
- *   blit framebuffer 0 into the image, leave it PRESENT_SRC
+ *   blit framebuffer 0 into the image, leave it PRESENT_SRC: recorded
+ *     after the window's pass, in the same part of the frame
  *   submit, waiting on that semaphore, signalling the image's render
  *     semaphore; as every submit, this does not wait for the GPU
  *   vkQueuePresentKHR, waiting on the render semaphore
@@ -59,7 +60,7 @@ void Context::retireSurfaceImages(Surface &target) {
     if (target.vkFramebuffer != VK_NULL_HANDLE) {
         const VkFramebuffer old = target.vkFramebuffer;
         const VkDevice owner = device.device;
-        if (frame.passFramebuffer == old) frame.endPass();
+        frame.endPassOn(old);
         frame.retire([owner, old] { vkDestroyFramebuffer(owner, old, nullptr); });
     }
     retireImage(target.color);
@@ -163,7 +164,7 @@ bool Context::resizeSurface(Surface &target, int width, int height) {
 void Context::makeCurrent(Surface *target) {
     if (surface == target) return;
     /* A pass into the old framebuffer 0 must not go on into the new one. */
-    frame.endPass();
+    frame.endPass(frame.window);
     if (surface) {
         std::memcpy(surface->viewport, viewport, sizeof(viewport));
         std::memcpy(surface->scissorBox, scissorBox, sizeof(scissorBox));
@@ -182,7 +183,7 @@ void Context::destroySurface(Surface *target) {
     if (position == surfaces.end()) return;
     surfaces.erase(position);
     if (surface == target) {
-        frame.endPass();
+        frame.endPass(frame.window);
         surface = nullptr;
     }
     retireSurfaceImages(*target);
@@ -358,7 +359,7 @@ static void swapchainBarrier(
 
 bool Context::present(Surface &target) {
     platform::Scope scope;
-    frame.endPass();
+    frame.endPass(frame.window);
     if (target.vkSurface == VK_NULL_HANDLE) {
         /* Nothing to show it on: the frame is just finished. */
         frame.finish();
@@ -398,8 +399,8 @@ bool Context::present(Surface &target) {
 
     const VkImage image = target.swapchainImages[imageIndex];
     Image &color = *target.color;
-    VkCommandBuffer cmd = frame.begin();
-    frame.transition(color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    frame.transition(color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.window);
+    VkCommandBuffer cmd = frame.record(frame.window);
     /* Every pixel is written: what the image held doesn't matter. The source
        stage is the one the submit waits for the acquire in. */
     swapchainBarrier(

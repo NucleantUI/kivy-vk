@@ -190,6 +190,12 @@ cdef class VulkanSurface:
             vkgl.vkgl_surface_set_vsync(
                 <vkgl.vkgl_surface *>self._surface, 1 if vsync else 0)
 
+    def passes_opened(self):
+        if self._surface == NULL:
+            return 0
+        return vkgl.vkgl_surface_passes_opened(
+            <vkgl.vkgl_surface *>self._surface)
+
     def capture_next_present(self):
         if self._surface != NULL:
             vkgl.vkgl_surface_capture_next_present(

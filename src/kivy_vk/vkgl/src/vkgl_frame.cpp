@@ -1,9 +1,23 @@
 /*
  * vkgl_frame.cpp - recording.
  *
- * GL calls are recorded into a command buffer, begun by the first call that
- * needs one. It is submitted by present, by glFinish and glReadPixels, and
- * before someone else draws on the same queue.
+ * GL calls are recorded into command buffers, begun by the first call that
+ * needs one. They are submitted by present, by glFinish and glReadPixels,
+ * and before someone else draws on the same queue.
+ *
+ * There are two at a time. What is drawn into a window's framebuffer 0 is
+ * recorded in one (`window`), everything else in the other (`ahead`):
+ * uploads, copies, the passes on other targets, the barriers for what the
+ * window's draws sample. A submit puts `ahead` on the queue first. So the
+ * window's render pass stays open while a texture is uploaded or another
+ * target is drawn in between its draws, and a frame has one pass on the
+ * window, however many other things it draws. A GPU that works in tiles
+ * loads and stores the whole of the pass's images each time one is opened.
+ *
+ * What the window's part has used is as that part found it: when something
+ * is to be recorded ahead that changes an image the window's draws sample,
+ * or that reads what they drew, both parts are submitted first, and the
+ * window's pass is opened again after it.
  *
  * A submit does not wait for the GPU. What its command buffer reads (the
  * arena that vertex data, uniforms and uploads were streamed into, the
@@ -18,10 +32,11 @@
  * is read back, and before anything goes that the GPU may still use.
  *
  * Render passes are opened lazily, by the first draw or clear into a
- * framebuffer, and closed when something else needs the command buffer
+ * framebuffer, and closed when something else needs their command buffer
  * (another framebuffer, an upload, a read back). They load and store, so
- * closing and reopening one loses nothing. Layouts are tracked per image and
- * changed with explicit barriers between passes.
+ * closing and reopening one loses nothing; a pass that a clear of the whole
+ * target opens starts cleared and loads nothing. Layouts are tracked per
+ * image and changed with explicit barriers between passes.
  */
 
 #include "vkgl_internal.h"
@@ -147,7 +162,8 @@ void Frame::destroy() {
         /* The command buffers go with the device's pool. */
         slot.submissions.clear();
     }
-    commandBuffer = VK_NULL_HANDLE;
+    ahead = Recording();
+    window = Recording();
 }
 
 void Frame::wait(FrameSlot &slot) {
@@ -162,6 +178,8 @@ void Frame::wait(FrameSlot &slot) {
 }
 
 void Frame::rewind(FrameSlot &slot) {
+    /* One that went in the same submit as another was never signalled:
+       resetting it does nothing. */
     fences.clear();
     for (size_t index = 0; index < slot.used; index++) fences.push_back(slot.submissions[index].fence);
     if (!fences.empty()) vkResetFences(device->device, (uint32_t)fences.size(), fences.data());
@@ -187,43 +205,65 @@ FrameSlot &Frame::slot() {
     return taken;
 }
 
-VkCommandBuffer Frame::begin() {
-    if (!recording) {
+VkCommandBuffer Frame::begin(Recording &part) {
+    if (!part.recording) {
         FrameSlot &taken = slot();
         if (taken.used == taken.submissions.size() && !addSubmission(taken)) {
             /* No more to be had: the ones the frame has are used again, once
-               the GPU is done with them. What they read stays. */
+               the GPU is done with them, the other part's as well. What
+               they read stays. */
+            submitRecorded(nullptr);
             wait(taken);
             fences.clear();
             for (Submission &submission : taken.submissions) fences.push_back(submission.fence);
             vkResetFences(device->device, (uint32_t)fences.size(), fences.data());
             taken.used = 0;
         }
-        commandBuffer = taken.submissions[taken.used].commandBuffer;
-        vkResetCommandBuffer(commandBuffer, 0);
+        part.submission = taken.used++;
+        part.commandBuffer = taken.submissions[part.submission].commandBuffer;
+        vkResetCommandBuffer(part.commandBuffer, 0);
         VkCommandBufferBeginInfo info{};
         info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(commandBuffer, &info);
-        recording = true;
+        vkBeginCommandBuffer(part.commandBuffer, &info);
+        part.recording = true;
     }
-    return commandBuffer;
+    return part.commandBuffer;
 }
 
-void Frame::submitRecorded(const SubmitSync *sync) {
-    if (!recording) return;
-    platform::Scope scope;
-    endPass();
-    vkEndCommandBuffer(commandBuffer);
-    recording = false;
+VkCommandBuffer Frame::record(Recording &part) {
+    endPass(part);
+    return begin(part);
+}
 
+void Frame::submitRecorded(const SubmitSync *sync, bool withWindow) {
+    if (!ahead.recording && !(withWindow && window.recording)) return;
+    platform::Scope scope;
+
+    /* One submit for both, `ahead` first: its fence is the one of the part
+       that goes last. */
     FrameSlot &taken = slots[current];
-    Submission &submission = taken.submissions[taken.used];
+    Recording *const parts[2] = {&ahead, withWindow ? &window : nullptr};
+    VkCommandBuffer commandBuffers[2];
+    uint32_t count = 0;
+    Submission *last = nullptr;
+    bool windowGoes = false;
+    for (Recording *part : parts) {
+        if (!part || !part->recording) continue;
+        endPass(*part);
+        vkEndCommandBuffer(part->commandBuffer);
+        part->recording = false;
+        commandBuffers[count++] = part->commandBuffer;
+        last = &taken.submissions[part->submission];
+        if (part == &window) windowGoes = true;
+    }
+
+    Submission &submission = *last;
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    info.commandBufferCount = 1;
-    info.pCommandBuffers = &commandBuffer;
+    info.commandBufferCount = count;
+    info.pCommandBuffers = commandBuffers;
     if (sync && sync->wait != VK_NULL_HANDLE) {
         info.waitSemaphoreCount = 1;
         info.pWaitSemaphores = &sync->wait;
@@ -237,9 +277,15 @@ void Frame::submitRecorded(const SubmitSync *sync) {
     if (result == VK_SUCCESS) {
         submission.serial = ++submitted;
         submission.pending = true;
-        taken.used++;
     } else {
         std::fprintf(stderr, "kivy_vkgl: vkQueueSubmit failed (%d)\n", (int)result);
+    }
+    if (windowGoes) {
+        /* What was retired while it was recorded goes once it is done. */
+        for (auto &entry : retired) {
+            if (entry.first == kWithWindow) entry.first = submitted;
+        }
+        round++;
     }
 }
 
@@ -248,6 +294,17 @@ void Frame::submit(const SubmitSync *sync) {
     if (slots[current].used >= kSubmitsAFrame) {
         /* A frame without an end (nothing is presented, nothing read back)
            must not keep everything it ever streamed. */
+        finish();
+    } else {
+        release();
+    }
+}
+
+void Frame::submitAhead(const Image &image) {
+    /* What the window's draws sampled of it is what they are to show. */
+    const bool withWindow = image.usedByWindow == round;
+    submitRecorded(nullptr, withWindow);
+    if (slots[current].used >= kSubmitsAFrame) {
         finish();
     } else {
         release();
@@ -306,47 +363,79 @@ void Frame::release() {
 }
 
 void Frame::retire(std::function<void()> run) {
-    /* What is being recorded may refer to it as well: that is the next
+    /* What is being recorded may refer to it as well: the window's part,
+       whenever that is submitted, or else the other, which is the next
        submit. */
-    retired.emplace_back(submitted + (recording ? 1 : 0), std::move(run));
+    const uint64_t last = window.recording ? kWithWindow : submitted + (ahead.recording ? 1 : 0);
+    retired.emplace_back(last, std::move(run));
     release();
 }
 
-void Frame::beginPass(const RenderTarget &target) {
-    if (passFramebuffer == target.framebuffer && passFramebuffer != VK_NULL_HANDLE) return;
-    endPass();
-    VkCommandBuffer cmd = begin();
-    transition(*target.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (target.depthStencil) {
-        transition(*target.depthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+VkCommandBuffer Frame::beginPass(const RenderTarget &target, const PassClear *clear, bool *cleared) {
+    Recording &part = target.window ? window : ahead;
+    if (cleared) *cleared = false;
+    if (part.passFramebuffer == target.framebuffer && part.passFramebuffer != VK_NULL_HANDLE) {
+        return part.commandBuffer;
     }
+    transition(*target.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, part);
+    if (target.depthStencil) {
+        transition(*target.depthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, part);
+    }
+    const VkCommandBuffer cmd = record(part);
     VkRenderPassBeginInfo info{};
     info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     info.renderPass = target.renderPass;
     info.framebuffer = target.framebuffer;
     info.renderArea.extent = {(uint32_t)target.color->width, (uint32_t)target.color->height};
+    VkClearValue values[2]{};
+    VkImageAspectFlags aspects = clear ? clear->aspects : 0;
+    if (!target.depthStencil) aspects &= VK_IMAGE_ASPECT_COLOR_BIT;
+    if (aspects != 0) {
+        const VkRenderPass clearing = renderPass(
+            target.color->format, target.depthStencil ? target.depthStencil->format : VK_FORMAT_UNDEFINED, aspects);
+        if (clearing != VK_NULL_HANDLE) {
+            info.renderPass = clearing;
+            values[0].color = clear->color;
+            values[1].depthStencil = clear->depthStencil;
+            info.clearValueCount = target.depthStencil ? 2 : 1;
+            info.pClearValues = values;
+            if (cleared) *cleared = true;
+        }
+    }
     vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
-    passFramebuffer = target.framebuffer;
+    part.passFramebuffer = target.framebuffer;
+    if (target.passes) ++*target.passes;
+    return cmd;
 }
 
-void Frame::endPass() {
-    if (passFramebuffer == VK_NULL_HANDLE) return;
-    vkCmdEndRenderPass(commandBuffer);
-    passFramebuffer = VK_NULL_HANDLE;
+void Frame::endPass(Recording &part) {
+    if (part.passFramebuffer == VK_NULL_HANDLE) return;
+    vkCmdEndRenderPass(part.commandBuffer);
+    part.passFramebuffer = VK_NULL_HANDLE;
 }
 
-VkRenderPass Frame::renderPass(VkFormat color, VkFormat depthStencil) {
-    const auto key = std::make_pair((int)color, (int)depthStencil);
+void Frame::endPassOn(VkFramebuffer framebuffer) {
+    if (framebuffer == VK_NULL_HANDLE) return;
+    if (ahead.passFramebuffer == framebuffer) endPass(ahead);
+    if (window.passFramebuffer == framebuffer) endPass(window);
+}
+
+VkRenderPass Frame::renderPass(VkFormat color, VkFormat depthStencil, VkImageAspectFlags cleared) {
+    const auto key = std::make_tuple((int)color, (int)depthStencil, (int)cleared);
     auto found = renderPasses.find(key);
     if (found != renderPasses.end()) return found->second;
 
     /* Load and store everything: a pass can be closed and reopened at any
-       draw. The images are in their attachment layouts on both sides; the
-       barriers are ours (transition). */
+       draw. What a pass starts cleared is not loaded. The images are in
+       their attachment layouts on both sides; the barriers are ours
+       (transition). */
+    const auto load = [cleared](VkImageAspectFlags aspect) {
+        return (cleared & aspect) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    };
     VkAttachmentDescription attachments[2]{};
     attachments[0].format = color;
     attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
-    attachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[0].loadOp = load(VK_IMAGE_ASPECT_COLOR_BIT);
     attachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -354,9 +443,9 @@ VkRenderPass Frame::renderPass(VkFormat color, VkFormat depthStencil) {
     attachments[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     attachments[1].format = depthStencil;
     attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
-    attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].loadOp = load(VK_IMAGE_ASPECT_DEPTH_BIT);
     attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachments[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachments[1].stencilLoadOp = load(VK_IMAGE_ASPECT_STENCIL_BIT);
     attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachments[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     attachments[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -418,11 +507,18 @@ static void layoutUse(VkImageLayout layout, VkAccessFlags *access, VkPipelineSta
     }
 }
 
-void Frame::transition(Image &image, VkImageLayout layout) {
+void Frame::transition(Image &image, VkImageLayout layout, Recording &part) {
     /* Reading twice needs nothing in between; anything else that follows a
        write does, even in the same layout. */
     if (image.layout == layout && layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) return;
-    VkCommandBuffer cmd = begin();
+    if (&part != &window && image.usedByWindow == round) {
+        /* The window's part has drawn into it or sampled it, and that comes
+           first: what is recorded from here on is ahead of what the
+           window's part records next. */
+        submitRecorded(nullptr);
+    }
+    VkCommandBuffer cmd = record(part);
+    if (&part == &window) image.usedByWindow = round;
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     VkPipelineStageFlags sourceStage, destinationStage;

@@ -276,7 +276,7 @@ bool endDraw(uint32_t texture, Drawer *drawer, bool mipmaps) {
 }
 
 /* The surface of `target`, told where the backend left its image: made at
-   the first call. Everything the backend recorded is submitted by it. */
+   the first call. What the backend recorded for it is submitted by it. */
 Drawer *targetDrawer(void *target) {
     Gpu *gpu = ::gpu();
     if (!gpu) return nullptr;

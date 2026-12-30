@@ -64,9 +64,8 @@ void Context::texImage2D(
     } else {
         /* A texture specified without pixels starts transparent black, not
            with whatever the allocation held. */
-        frame.endPass();
-        VkCommandBuffer cmd = frame.begin();
-        frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, frame.ahead);
+        VkCommandBuffer cmd = frame.record(frame.ahead);
         VkClearColorValue color{};
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)image.levels, 0, 1};
         vkCmdClearColorImage(cmd, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
@@ -159,11 +158,11 @@ void Context::generateMipmapOf(Texture &owner) {
             device, source->width, source->height, kColorFormat, levels, kColorUsage, VK_IMAGE_ASPECT_COLOR_BIT);
         if (!image) return setError(GL_OUT_OF_MEMORY);
     }
-    frame.endPass();
-    VkCommandBuffer cmd = frame.begin();
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
     if (image != source) {
-        frame.transition(*source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        frame.transition(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        frame.transition(*source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.ahead);
+        frame.transition(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, frame.ahead);
+        cmd = frame.record(frame.ahead);
         VkImageCopy region{};
         region.srcSubresource = colorLayers(0);
         region.dstSubresource = colorLayers(0);
@@ -176,7 +175,8 @@ void Context::generateMipmapOf(Texture &owner) {
         retireImage(source);
         texture->image = image;
     } else {
-        frame.transition(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        frame.transition(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, frame.ahead);
+        cmd = frame.record(frame.ahead);
     }
     /* Each level from the one above it: that one goes to TRANSFER_SRC, the
        rest of the chain stays TRANSFER_DST. */
@@ -216,7 +216,7 @@ Image *Context::beginExternalDraw(GLuint name, int width, int height) {
     }
     /* What was recorded so far (an upload into this texture, a pass that
        renders into it) is on the queue ahead of what comes from outside. */
-    frame.submit();
+    frame.submitAhead(*texture.image);
     return texture.image;
 }
 
@@ -235,9 +235,8 @@ bool Context::upload(const uint8_t *rgba, Image &image, int level, int x, int y,
         setError(GL_OUT_OF_MEMORY);
         return false;
     }
-    frame.endPass();
-    VkCommandBuffer cmd = frame.begin();
-    frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, frame.ahead);
+    VkCommandBuffer cmd = frame.record(frame.ahead);
     VkBufferImageCopy region{};
     region.bufferOffset = staging.offset;
     region.imageSubresource = colorLayers(level);
@@ -655,6 +654,8 @@ bool Context::currentTarget(RenderTarget *out) {
         out->depthStencil = surface->depthStencil;
         out->framebuffer = surface->vkFramebuffer;
         out->renderPass = pass;
+        out->window = true;
+        out->passes = &surface->passes;
         return true;
     }
     if (checkFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
@@ -673,7 +674,7 @@ bool Context::currentTarget(RenderTarget *out) {
         if (framebuffer.vkFramebuffer != VK_NULL_HANDLE) {
             const VkFramebuffer old = framebuffer.vkFramebuffer;
             const VkDevice owner = device.device;
-            if (frame.passFramebuffer == old) frame.endPass();
+            frame.endPassOn(old);
             frame.retire([owner, old] { vkDestroyFramebuffer(owner, old, nullptr); });
         }
         framebuffer.vkFramebuffer = makeVkFramebuffer(pass, *color, depthStencil);
@@ -695,11 +696,14 @@ void Context::clear(GLbitfield mask) {
     if (!currentTarget(&target)) return setError(GL_INVALID_FRAMEBUFFER_OPERATION);
     VkClearAttachment attachments[2]{};
     uint32_t count = 0;
+    PassClear start;
     if (mask & GL_COLOR_BUFFER_BIT) {
         VkClearAttachment &attachment = attachments[count++];
         attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         attachment.colorAttachment = 0;
         for (int i = 0; i < 4; i++) attachment.clearValue.color.float32[i] = clearColor[i];
+        start.aspects |= VK_IMAGE_ASPECT_COLOR_BIT;
+        start.color = attachment.clearValue.color;
     }
     if (target.depthStencil) {
         VkImageAspectFlags aspect = 0;
@@ -709,13 +713,21 @@ void Context::clear(GLbitfield mask) {
             VkClearAttachment &attachment = attachments[count++];
             attachment.aspectMask = aspect;
             attachment.clearValue.depthStencil = {1.0f, (uint32_t)clearStencil};
+            start.aspects |= aspect;
+            start.depthStencil = attachment.clearValue.depthStencil;
         }
     }
     VkClearRect clearRect{};
     if (count == 0 || !clipRect(target, &clearRect.rect)) return;
     clearRect.layerCount = 1;
-    frame.beginPass(target);
-    vkCmdClearAttachments(frame.commandBuffer, count, attachments, 1, &clearRect);
+    /* The whole target, and no pass is open on it: the pass starts cleared
+       and loads nothing of what is cleared. */
+    const bool whole = clearRect.rect.offset.x == 0 && clearRect.rect.offset.y == 0 &&
+                       clearRect.rect.extent.width == (uint32_t)target.color->width &&
+                       clearRect.rect.extent.height == (uint32_t)target.color->height;
+    bool cleared = false;
+    const VkCommandBuffer cmd = frame.beginPass(target, whole ? &start : nullptr, &cleared);
+    if (!cleared) vkCmdClearAttachments(cmd, count, attachments, 1, &clearRect);
 }
 
 /* The scissor box when the test is on, else the whole target, cut to the
@@ -759,9 +771,10 @@ void Context::readPixels(
 
     ArenaSlot slot;
     if (!frame.arena().allocate(byteCount, 4, &slot)) return setError(GL_OUT_OF_MEMORY);
-    frame.endPass();
-    VkCommandBuffer cmd = frame.begin();
-    frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    /* After what was drawn into it: in the part that was. */
+    Recording &part = target.window ? frame.window : frame.ahead;
+    frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, part);
+    VkCommandBuffer cmd = frame.record(part);
     VkBufferImageCopy region{};
     region.bufferOffset = slot.offset;
     region.imageSubresource = colorLayers(0);

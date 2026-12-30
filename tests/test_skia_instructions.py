@@ -512,3 +512,52 @@ def test_the_window_shows_the_picture(window: WindowBase) -> None:
         for other in reversed(others):
             window.add_widget(other)
         window.clearcolor = colour
+
+
+def test_a_frame_of_the_window_has_one_pass_with_pictures_in_it(
+        window: WindowBase) -> None:
+    # What Skia drew is put on the queue, and a post shader is run, in the
+    # middle of the window's draws: its pass stays open for both.
+    from kivy.uix.widget import Widget
+
+    class Shown(Widget):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+            with self.canvas:
+                Color(1, 1, 1, 1)
+                Rectangle(pos=(0, 0), size=(8, 8))
+                self.first: Picture = Picture(rect=(0, 0, 32, 32))
+                Rectangle(pos=(8, 8), size=(8, 8))
+                self.second: Picture = Picture(rect=(32, 0, 32, 32))
+                Rectangle(pos=(16, 16), size=(8, 8))
+            with open(os.path.join(SHADERS, 'tint.spvasm')) as stream:
+                self.second.add_post_shader(
+                    VkShader(spirv_assemble(stream.read()), input=Tint()))
+
+    def frame() -> int:
+        surface = window._win.surface
+        before = surface.passes_opened()
+        window.dispatch('on_draw')
+        window.dispatch('on_flip')
+        return surface.passes_opened() - before
+
+    others = list(window.children)
+    for other in others:
+        window.remove_widget(other)
+    widget = Shown()
+    window.add_widget(widget)
+    try:
+        widget.first.paint()
+        widget.second.paint()
+        frame()
+        # Both drawn on again, and shown.
+        widget.first.paint((0., 0., 1., 1.))
+        widget.second.paint((0., 0., 1., 1.))
+        assert frame() == 1
+        # Nothing new: one all the same.
+        widget.canvas.ask_update()
+        assert frame() == 1
+    finally:
+        window.remove_widget(widget)
+        for other in reversed(others):
+            window.add_widget(other)

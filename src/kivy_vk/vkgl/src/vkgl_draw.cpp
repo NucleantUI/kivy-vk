@@ -217,7 +217,8 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
     VkRect2D scissor;
     if (!clipRect(target, &scissor)) return;
 
-    /* Sampled images go to SHADER_READ_ONLY outside the render pass. */
+    /* Sampled images go to SHADER_READ_ONLY outside the render pass: ahead
+       of the window's, which stays open. */
     struct Sampled {
         int binding;
         int element;
@@ -244,13 +245,9 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
         }
     }
     auto isAttachment = [&target](const Image *image) { return image == target.color || image == target.depthStencil; };
-    const bool needsTransition = std::any_of(images.begin(), images.end(), [&](const Sampled &entry) {
-        return entry.image->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && !isAttachment(entry.image);
-    });
-    if (needsTransition) {
-        frame.endPass();
-        for (const Sampled &entry : images) {
-            if (!isAttachment(entry.image)) frame.transition(*entry.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    for (const Sampled &entry : images) {
+        if (!isAttachment(entry.image)) {
+            frame.transition(*entry.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, frame.ahead);
         }
     }
 
@@ -353,8 +350,10 @@ void Context::draw(GLenum mode, const std::vector<uint32_t> *indices, int vertex
         }
     }
 
-    frame.beginPass(target);
-    const VkCommandBuffer cmd = frame.commandBuffer;
+    const VkCommandBuffer cmd = frame.beginPass(target);
+    if (target.window) {
+        for (const Sampled &entry : images) entry.image->usedByWindow = frame.round;
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, program.pipelineLayout, 0, 1, &set, 0, nullptr);
     for (const Bound &entry : vertexBuffers) {

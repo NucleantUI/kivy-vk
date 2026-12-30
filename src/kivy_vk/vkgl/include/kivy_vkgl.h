@@ -94,6 +94,12 @@ int vkgl_surface_present(vkgl_surface *surface);
 /* Wait for the display in present (the default) or not. */
 void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync);
 
+/* For tests. How many render passes were opened on framebuffer 0 so far. A
+   frame has one, whatever is uploaded or drawn into other targets between
+   its draws; a GPU that works in tiles loads and stores the whole of
+   framebuffer 0 for each. */
+uint64_t vkgl_surface_passes_opened(vkgl_surface *surface);
+
 /* For tests. The next vkgl_surface_present() that shows a frame keeps a copy
    of the image it hands to the display: the swapchain image, once the frame
    is in it. It is what the display shows, short of the system's own
@@ -162,7 +168,9 @@ void vkgl_flush_pending(void);
      - a texture with no image yet gets one, `width` x `height`;
      - a mipmapped one gets an image of one level, which is what Skia
        wraps (vkgl_texture_draw_end makes the mipmaps again when asked);
-     - everything recorded so far is submitted, as vkgl_flush_pending does.
+     - what was recorded so far is submitted, as vkgl_flush_pending does:
+       but for the draws into framebuffer 0, whose render pass stays open
+       unless they sampled this texture.
 
    0 when there is no such texture or no storage for it. */
 int vkgl_texture_draw_begin(uint32_t name, int width, int height, vkgl_texture_info *out);

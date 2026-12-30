@@ -98,6 +98,12 @@ class VulkanSurface:
     def set_vsync(self, vsync: bool) -> None:
         '''Whether :meth:`present` waits for the display. On by default.'''
 
+    def passes_opened(self) -> int:
+        '''For tests: how many render passes were opened on the surface so
+        far. A frame has one, whatever is uploaded or drawn into other
+        targets between its draws.
+        '''
+
     def capture_next_present(self) -> None:
         '''For tests: make the next :meth:`present` that shows a frame keep
         a copy of the image it hands to the display. :meth:`captured` gives

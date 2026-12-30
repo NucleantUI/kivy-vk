@@ -287,8 +287,9 @@ typedef struct vkgl_direct_api {
     void (*release_words)(uint32_t *words);
 
     /* Drawing into a target from outside, on the same queue (Skia), as
-       kivy_vkgl.h has it for a texture. target_draw_begin submits
-       everything recorded so far and fills `out` with the target's image;
+       kivy_vkgl.h has it for a texture. target_draw_begin submits what
+       was recorded so far (the draws into framebuffer 0 only when they
+       sampled the target) and fills `out` with the target's image;
        0 for what is no target, or one that is being drawn into
        (target_begin). target_draw_end says that the drawing is submitted
        and left the image in `layout`. */

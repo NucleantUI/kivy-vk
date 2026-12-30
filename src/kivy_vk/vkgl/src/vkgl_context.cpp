@@ -143,7 +143,7 @@ void Context::deleteFramebuffers(GLsizei n, const GLuint *names) {
             if (vk != VK_NULL_HANDLE) {
                 const VkDevice owner = device.device;
                 /* The pass into it, if it is the open one, ends first. */
-                if (frame.passFramebuffer == vk) frame.endPass();
+                frame.endPassOn(vk);
                 frame.retire([owner, vk] { vkDestroyFramebuffer(owner, vk, nullptr); });
             }
             framebuffers.erase(found);

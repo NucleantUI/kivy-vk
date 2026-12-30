@@ -5,7 +5,7 @@
  *
  *   Device       instance, device, queue, memory           vkgl_device.cpp
  *   Image        a VkImage with its memory, view, layout   vkgl_device.cpp
- *   Frame        the one command buffer being recorded,
+ *   Frame        the two command buffers being recorded,
  *                render passes, barriers, the arena        vkgl_frame.cpp
  *   Context      GL state and objects                      vkgl_context.cpp
  *     textures, framebuffers, clear, read back             vkgl_images.cpp
@@ -23,6 +23,9 @@
  *     two frame slots, rewound when the slot is taken again; retired
  *     objects are destroyed once every submit that can refer to them is
  *     finished. Only Frame::finish() waits (vkgl_frame.cpp).
+ *   - What is drawn into a window's framebuffer 0 is recorded apart from
+ *     everything else, and submitted after it: its render pass is not
+ *     closed for an upload or for a draw into another target.
  *   - No y flip: GL's window row 0 and the image's row 0 are the same row.
  *     Front faces are inverted to make up for it; present flips. The one
  *     exception is a target of the direct part, stored the other way up
@@ -50,6 +53,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -180,6 +184,9 @@ struct Image {
     uint64_t serial = 0;
     /* The layout the commands recorded so far leave it in. */
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    /* The round (Frame::round) in which the window's part of the frame
+       uses it: draws into it or samples it. */
+    uint64_t usedByWindow = 0;
     /* Something outside drawing into this image (a Skia surface); released
        before the image is. */
     void *external = nullptr;
@@ -408,6 +415,10 @@ struct RenderTarget {
     Image *depthStencil = nullptr;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkRenderPass renderPass = VK_NULL_HANDLE;
+    /* Framebuffer 0 of a window. */
+    bool window = false;
+    /* Where the passes opened on it are counted, if they are. */
+    uint64_t *passes = nullptr;
     /* A target of the direct part: its first row is the top of the
        picture, where everything else GL draws into has the bottom. */
     bool topDown = false;
@@ -469,7 +480,7 @@ struct Submission {
 /* What a frame leaves in flight: its submits, and what they read. */
 struct FrameSlot {
     std::vector<Submission> submissions;
-    /* How many of them the frame has submitted. */
+    /* How many of them the frame has taken. */
     size_t used = 0;
     StreamArena arena;
     std::vector<VkDescriptorPool> pools;
@@ -478,6 +489,24 @@ struct FrameSlot {
     std::unordered_map<uint64_t, ArenaSlot> uploadedBuffers;
     /* Nothing of the frame it held before is left in it. */
     bool rewound = true;
+};
+
+/* One of the two command buffers a frame records into. */
+struct Recording {
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    bool recording = false;
+    /* Which of the slot's submissions it is, while it records. */
+    size_t submission = 0;
+    /* The framebuffer of the render pass that is open in it, if one is. */
+    VkFramebuffer passFramebuffer = VK_NULL_HANDLE;
+};
+
+/* What a render pass starts from in place of what its images hold. */
+struct PassClear {
+    /* VK_IMAGE_ASPECT_COLOR_BIT, _DEPTH_BIT, _STENCIL_BIT. */
+    VkImageAspectFlags aspects = 0;
+    VkClearColorValue color = {};
+    VkClearDepthStencilValue depthStencil = {1.0f, 0};
 };
 
 struct Frame {
@@ -491,18 +520,26 @@ struct Frame {
     FrameSlot slots[kSlots];
     /* The slot of the frame being recorded. */
     size_t current = 0;
-    /* The one being recorded into: begin() says which. */
-    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
-    bool recording = false;
-    /* The framebuffer of the render pass that is open, if one is. */
-    VkFramebuffer passFramebuffer = VK_NULL_HANDLE;
+    /* What is recorded, in two parts that go onto the queue one after the
+       other. `window` holds the draws into a window's framebuffer 0 and its
+       copy to the screen; `ahead` holds everything else: uploads, copies,
+       the passes on other targets. */
+    Recording ahead;
+    Recording window;
+    /* Counts the submits of the window's part. What that part has used
+       since the last one (Image::usedByWindow) is as it found it: nothing
+       recorded ahead changes it. */
+    uint64_t round = 1;
     /* How many submits there were. */
     uint64_t submitted = 0;
     /* What to destroy, each once the submit it names and every one before
-       it are finished. */
+       it are finished. kWithWindow: the submit of the window's part, which
+       is still being recorded. */
+    static constexpr uint64_t kWithWindow = UINT64_MAX;
     std::vector<std::pair<uint64_t, std::function<void()>>> retired;
-    /* Render passes by (color format, depth/stencil format). */
-    std::map<std::pair<int, int>, VkRenderPass> renderPasses;
+    /* Render passes by (color format, depth/stencil format, the aspects
+       they start cleared). */
+    std::map<std::tuple<int, int, int>, VkRenderPass> renderPasses;
     /* Fences to wait for or reset in one call. */
     std::vector<VkFence> fences;
 
@@ -516,12 +553,19 @@ struct Frame {
     StreamArena &arena() { return slot().arena; }
     std::unordered_map<uint64_t, ArenaSlot> &uploadedBuffers() { return slot().uploadedBuffers; }
 
-    /* The command buffer, begun if it wasn't. */
-    VkCommandBuffer begin();
-    /* Ends the pass and submits. Doesn't wait: what was streamed and bound
-       stays until the slot is taken again. Does nothing when nothing was
-       recorded. */
+    /* The part's command buffer, begun if it wasn't. */
+    VkCommandBuffer begin(Recording &part);
+    /* begin(), with no render pass open in the part: for a barrier, a copy,
+       a dispatch. */
+    VkCommandBuffer record(Recording &part);
+    /* Ends the passes and submits both parts. Doesn't wait: what was
+       streamed and bound stays until the slot is taken again. Does nothing
+       when nothing was recorded. */
     void submit(const SubmitSync *sync = nullptr);
+    /* For someone else who is about to draw into `image` on the same
+       queue: submits what is recorded ahead. The window's part goes with
+       it only when it uses the image; else its pass stays open. */
+    void submitAhead(const Image &image);
     /* submit(), then waits for everything in flight. After it both slots
        are rewound and everything retired is destroyed. */
     void finish(const SubmitSync *sync = nullptr);
@@ -534,7 +578,8 @@ struct Frame {
 
     /* false when there is no memory for another command buffer. */
     bool addSubmission(FrameSlot &slot);
-    void submitRecorded(const SubmitSync *sync);
+    /* `sync` is for the last part that goes. */
+    void submitRecorded(const SubmitSync *sync, bool withWindow = true);
     /* Waits for the slot's submits. */
     void wait(FrameSlot &slot);
     /* Only after wait(). */
@@ -542,13 +587,21 @@ struct Frame {
     /* Runs what was retired for submits the GPU is done with. Never waits. */
     void release();
 
-    void beginPass(const RenderTarget &target);
-    void endPass();
-    /* VK_NULL_HANDLE on failure. */
-    VkRenderPass renderPass(VkFormat color, VkFormat depthStencil);
-    /* A barrier to `layout` for the whole image, if it isn't there. Never
-       inside a render pass. */
-    void transition(Image &image, VkImageLayout layout);
+    /* The command buffer of the target's part, with the target's pass
+       open in it. With `clear`, a pass that this call begins starts from
+       those values and loads nothing: `cleared` says whether it did. */
+    VkCommandBuffer beginPass(const RenderTarget &target, const PassClear *clear = nullptr, bool *cleared = nullptr);
+    void endPass(Recording &part);
+    /* Ends the pass that is open on `framebuffer`, if one is. */
+    void endPassOn(VkFramebuffer framebuffer);
+    /* VK_NULL_HANDLE on failure. All of one pair of formats are compatible:
+       a pipeline or a framebuffer made for one works with the others. */
+    VkRenderPass renderPass(VkFormat color, VkFormat depthStencil, VkImageAspectFlags cleared = 0);
+    /* A barrier to `layout` for the whole image, if it isn't there,
+       recorded in `part` outside its render pass. Ahead of the window's
+       part only what that part has not used: else both are submitted
+       first, so get the command buffer after this, never before. */
+    void transition(Image &image, VkImageLayout layout, Recording &part);
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
 };
 
@@ -587,6 +640,9 @@ struct vkgl_surface {
     /* The display is turned, and the system turns what it is handed (see
        makeSwapchain). */
     bool turnedBySystem = false;
+
+    /* For tests, see vkgl_surface_passes_opened. */
+    uint64_t passes = 0;
 
     /* For tests, see vkgl_surface_capture_next_present. */
     bool swapchainReadable = false; /* its images can be copied from */

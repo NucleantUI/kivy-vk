@@ -753,9 +753,8 @@ bool writeSets(
 
 /* Binds the sets and gives the push constants, after the pipeline. */
 void bindValues(
-    Context &ctx, vkgl_program &program, VkPipelineBindPoint point, const std::vector<VkDescriptorSet> &sets,
+    VkCommandBuffer cmd, vkgl_program &program, VkPipelineBindPoint point, const std::vector<VkDescriptorSet> &sets,
     const vkgl_binding *bindings, int count) {
-    const VkCommandBuffer cmd = ctx.frame.commandBuffer;
     for (size_t set = 0; set < sets.size(); set++) {
         if (sets[set] == VK_NULL_HANDLE) continue;
         vkCmdBindDescriptorSets(cmd, point, program.pipelineLayout, (uint32_t)set, 1, &sets[set], 0, nullptr);
@@ -989,17 +988,17 @@ int drawInto(const vkgl_draw_call *call, bool asStored) {
 
     std::vector<BoundImage> images;
     if (!gatherImages(ctx, program, call->bindings, call->binding_count, images)) return 0;
-    bool needsTransition = false;
     for (const BoundImage &entry : images) {
         if (entry.image == target.color || entry.image == target.depthStencil) {
             return fail(
                 "draw: " + labelOf(program.resources[(size_t)entry.resource]) + " is what is being drawn into");
         }
-        if (entry.image->layout != entry.layout || entry.layout == VK_IMAGE_LAYOUT_GENERAL) needsTransition = true;
     }
-    if (needsTransition) {
-        ctx.frame.endPass();
-        for (const BoundImage &entry : images) ctx.frame.transition(*entry.image, entry.layout);
+    /* Outside the render pass: ahead of the window's, which stays open. */
+    for (const BoundImage &entry : images) {
+        if (entry.image->layout != entry.layout || entry.layout == VK_IMAGE_LAYOUT_GENERAL) {
+            ctx.frame.transition(*entry.image, entry.layout, ctx.frame.ahead);
+        }
     }
 
     /* The vertices: one interleaved buffer, read where the caller says. */
@@ -1071,10 +1070,12 @@ int drawInto(const vkgl_draw_call *call, bool asStored) {
     const VkPipeline pipeline = drawPipeline(ctx, program, target, *call, attributes, useStencil, turned);
     if (pipeline == VK_NULL_HANDLE) return fail("draw: the pipeline could not be made");
 
-    ctx.frame.beginPass(target);
-    const VkCommandBuffer cmd = ctx.frame.commandBuffer;
+    const VkCommandBuffer cmd = ctx.frame.beginPass(target);
+    if (target.window) {
+        for (const BoundImage &entry : images) entry.image->usedByWindow = ctx.frame.round;
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    bindValues(ctx, program, VK_PIPELINE_BIND_POINT_GRAPHICS, sets, call->bindings, call->binding_count);
+    bindValues(cmd, program, VK_PIPELINE_BIND_POINT_GRAPHICS, sets, call->bindings, call->binding_count);
     if (!attributes.empty()) vkCmdBindVertexBuffers(cmd, 0, 1, &vertexSlot.buffer, &vertexSlot.offset);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -1128,11 +1129,14 @@ int dispatch(vkgl_program *programPointer, const vkgl_binding *bindings, int bin
     std::vector<VkDescriptorSet> sets;
     if (!writeSets(ctx, program, bindings, bindingCount, images, sets)) return 0;
 
-    ctx.frame.endPass();
-    const VkCommandBuffer cmd = ctx.frame.begin();
-    for (const BoundImage &entry : images) ctx.frame.transition(*entry.image, entry.layout);
+    /* Ahead of the window's pass, as a draw into another target is. What
+       it writes is an image (its blocks are its own, out of the arena):
+       one that the window's draws so far read is theirs first
+       (Frame::transition). */
+    for (const BoundImage &entry : images) ctx.frame.transition(*entry.image, entry.layout, ctx.frame.ahead);
+    const VkCommandBuffer cmd = ctx.frame.record(ctx.frame.ahead);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, program.computePipeline);
-    bindValues(ctx, program, VK_PIPELINE_BIND_POINT_COMPUTE, sets, bindings, bindingCount);
+    bindValues(cmd, program, VK_PIPELINE_BIND_POINT_COMPUTE, sets, bindings, bindingCount);
     vkCmdDispatch(cmd, groups[0], groups[1], groups[2]);
     return 1;
 }
@@ -1162,12 +1166,18 @@ void targetClear(vkgl_target *target, const float color[4]) {
     VkClearRect rect{};
     rect.rect.extent = {(uint32_t)target->width, (uint32_t)target->height};
     rect.layerCount = 1;
-    ctx->frame.beginPass(renderTarget);
-    vkCmdClearAttachments(ctx->frame.commandBuffer, target->depthStencil ? 2 : 1, attachments, 1, &rect);
+    /* The whole target: a pass that this opens starts cleared. */
+    PassClear start;
+    start.aspects = VK_IMAGE_ASPECT_COLOR_BIT | VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    start.color = attachments[0].clearValue.color;
+    start.depthStencil = attachments[1].clearValue.depthStencil;
+    bool cleared = false;
+    const VkCommandBuffer cmd = ctx->frame.beginPass(renderTarget, &start, &cleared);
+    if (!cleared) vkCmdClearAttachments(cmd, target->depthStencil ? 2 : 1, attachments, 1, &rect);
 }
 
 void releaseTarget(Context &ctx, vkgl_target *target) {
-    if (ctx.frame.passFramebuffer == target->framebuffer) ctx.frame.endPass();
+    ctx.frame.endPassOn(target->framebuffer);
     const VkDevice owner = ctx.device.device;
     const VkFramebuffer framebuffer = target->framebuffer;
     if (framebuffer != VK_NULL_HANDLE) {
@@ -1272,9 +1282,8 @@ int targetRead(vkgl_target *target, void *pixels) {
     const VkDeviceSize byteCount = (VkDeviceSize)image.width * image.height * 4;
     ArenaSlot slot;
     if (!ctx.frame.arena().allocate(byteCount, 4, &slot)) return fail("out of memory to read the target");
-    ctx.frame.endPass();
-    const VkCommandBuffer cmd = ctx.frame.begin();
-    ctx.frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    ctx.frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ctx.frame.ahead);
+    const VkCommandBuffer cmd = ctx.frame.record(ctx.frame.ahead);
     VkBufferImageCopy region{};
     region.bufferOffset = slot.offset;
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1417,7 +1426,7 @@ int targetDrawBegin(vkgl_target *target, vkgl_target_image *out) {
     if (contains(ctx->targetStack, target)) return fail("the target is being drawn into already");
     /* What was recorded so far (the target's clear, a draw that samples
        it) is on the queue ahead of what comes from outside. */
-    ctx->frame.submit();
+    ctx->frame.submitAhead(*target->color);
     const Image &image = *target->color;
     out->image = (uint64_t)image.image;
     out->format = (uint32_t)image.format;

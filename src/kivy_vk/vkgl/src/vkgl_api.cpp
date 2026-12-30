@@ -914,6 +914,8 @@ void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync) {
     surface->swapchainStale = true;
 }
 
+uint64_t vkgl_surface_passes_opened(vkgl_surface *surface) { return surface ? surface->passes : 0; }
+
 void vkgl_surface_capture_next_present(vkgl_surface *surface) {
     if (!surface) return;
     surface->captureNext = true;

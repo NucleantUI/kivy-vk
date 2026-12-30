@@ -491,6 +491,142 @@ def test_fbo_renders_into_a_texture_kivy_then_draws(
     assert pixel(32, 50) == GREEN
 
 
+def fbo_of(kivy: KivyLikeClient, size: int) -> tuple[int, int]:
+    # Kivy's Fbo, `size` pixels a side: its framebuffer, left bound, and
+    # the texture it draws into, left bound to unit 0.
+    texture = kivy.texture(size, size, bytes(size * size * 4))
+    framebuffer = gl.glGenFramebuffers(1)[0]
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer)
+    renderbuffer = gl.glGenRenderbuffers(1)[0]
+    gl.glBindRenderbuffer(gl.GL_RENDERBUFFER, renderbuffer)
+    gl.glRenderbufferStorage(
+        gl.GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, size, size)
+    gl.glFramebufferRenderbuffer(
+        gl.GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, gl.GL_RENDERBUFFER,
+        renderbuffer)
+    gl.glFramebufferTexture2D(
+        gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D,
+        texture, 0)
+    assert gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) == \
+        gl.GL_FRAMEBUFFER_COMPLETE
+    return framebuffer, texture
+
+
+def test_framebuffer_zero_has_one_pass_whatever_comes_between_its_draws(
+        kivy: KivyLikeClient) -> None:
+    # A GPU that works in tiles loads and stores all of framebuffer 0 each
+    # time a pass on it is opened: a frame opens one.
+    program = kivy.kivy_program()
+    opened = kivy.surface.passes_opened()
+    kivy.clear(0, 0, 0, 1)
+    kivy.setup_projection(program, color=(1, 0, 0, 1))
+    kivy.texture(1, 1, [255, 255, 255, 255])
+    kivy.rectangle(program, 0, 0, 32, 32)
+
+    # A texture is uploaded, and drawn.
+    kivy.setup_projection(program)
+    kivy.texture(1, 1, [0, 255, 0, 255])
+    kivy.rectangle(program, 32, 0, 32, 32)
+
+    # Another target is drawn into, and drawn.
+    _, texture = fbo_of(kivy, 16)
+    gl.glViewport(0, 0, 16, 16)
+    kivy.clear(0, 0, 1, 1)
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+    gl.glViewport(0, 0, 64, 64)
+    gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+    kivy.rectangle(program, 0, 32, 32, 32)
+
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 10) == RED
+    assert pixel(50, 10) == GREEN
+    assert pixel(10, 50) == BLUE
+    assert pixel(50, 50) == BLACK
+    assert kivy.surface.passes_opened() - opened == 1
+
+
+def test_a_texture_that_changes_after_a_draw_is_drawn_as_it_was(
+        kivy: KivyLikeClient) -> None:
+    # The upload is not put ahead of a draw that came before it.
+    kivy.clear(0, 0, 0, 1)
+    program = kivy.kivy_program()
+    kivy.setup_projection(program)
+    kivy.texture(1, 1, [255, 0, 0, 255])
+    kivy.rectangle(program, 0, 0, 32, 64)
+    gl.glTexSubImage2D(
+        gl.GL_TEXTURE_2D, 0, 0, 0, 1, 1, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE,
+        bytes([0, 0, 255, 255]))
+    kivy.rectangle(program, 32, 0, 32, 64)
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 10) == RED
+    assert pixel(50, 10) == BLUE
+
+
+def test_a_target_drawn_into_again_after_a_draw_is_drawn_as_it_was(
+        kivy: KivyLikeClient) -> None:
+    program = kivy.kivy_program()
+    kivy.clear(0, 0, 0, 1)
+    framebuffer, texture = fbo_of(kivy, 16)
+    gl.glViewport(0, 0, 16, 16)
+    kivy.clear(0, 1, 0, 1)
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+    gl.glViewport(0, 0, 64, 64)
+    kivy.setup_projection(program)
+    kivy.rectangle(program, 0, 0, 32, 64)
+
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer)
+    gl.glViewport(0, 0, 16, 16)
+    kivy.clear(0, 0, 1, 1)
+    gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+    gl.glViewport(0, 0, 64, 64)
+    kivy.rectangle(program, 32, 0, 32, 64)
+
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 10) == GREEN
+    assert pixel(50, 10) == BLUE
+
+
+def test_a_pass_that_a_clear_opens_keeps_what_is_not_cleared(
+        kivy: KivyLikeClient) -> None:
+    kivy.clear(0, 0, 0, 1)
+    program = kivy.kivy_program()
+    kivy.setup_projection(program, color=(1, 0, 0, 1))
+    kivy.texture(1, 1, [255, 255, 255, 255])
+    # 1 in the stencil of the left half, red everywhere.
+    gl.glEnable(gl.GL_STENCIL_TEST)
+    gl.glStencilFunc(gl.GL_ALWAYS, 1, 0xFF)
+    gl.glStencilOp(gl.GL_KEEP, gl.GL_KEEP, gl.GL_REPLACE)
+    kivy.rectangle(program, 0, 0, 32, 64)
+    gl.glDisable(gl.GL_STENCIL_TEST)
+    kivy.rectangle(program, 32, 0, 32, 64)
+    # Reading ends the pass: each clear from here on opens one.
+    assert kivy.read()(50, 10) == RED
+
+    # The stencil alone: the colour is what it was.
+    gl.glClearStencil(1)
+    gl.glClear(gl.GL_STENCIL_BUFFER_BIT)
+    gl.glClearStencil(0)
+    assert kivy.read()(50, 10) == RED
+
+    # The colour alone: the stencil is what it was, 1 everywhere.
+    gl.glClearColor(0, 0, 1, 1)
+    gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+    gl.glEnable(gl.GL_STENCIL_TEST)
+    gl.glStencilFunc(gl.GL_EQUAL, 1, 0xFF)
+    gl.glStencilOp(gl.GL_KEEP, gl.GL_KEEP, gl.GL_KEEP)
+    kivy.setup_projection(program, color=(0, 1, 0, 1))
+    kivy.rectangle(program, 0, 0, 64, 32)
+    gl.glDisable(gl.GL_STENCIL_TEST)
+    pixel = kivy.read()
+    assert kivy.error == gl.GL_NO_ERROR
+    assert pixel(10, 10) == GREEN
+    assert pixel(50, 10) == GREEN
+    assert pixel(50, 50) == BLUE
+
+
 def test_stencil_push_use_like_kivy_clips_drawing(
         kivy: KivyLikeClient) -> None:
     kivy.clear(0, 0, 0, 1)
