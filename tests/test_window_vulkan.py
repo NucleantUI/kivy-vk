@@ -1685,37 +1685,48 @@ def test_native_wait_frame(native: WindowVulkan, display: ModuleType) -> None:
     assert .04 < time.perf_counter() - start < 1
 
 
-def test_native_frame_starts_at_a_refresh(
+def test_native_refresh_while_a_frame_is_made_starts_the_next(
         native: WindowVulkan, display: ModuleType) -> None:
     storage = native._win
 
     # A frame, which is being made from here on.
     storage.test_event('frame', .25, .02)
     assert display.wait_frame(2) is not None
-    # It takes longer than to the next refresh. That one is no start of a
-    # frame: the frame after would start in the middle of it.
+    # It takes longer than to the next refresh. That one is the start of
+    # the next frame all the same, late: it is not waited for the refresh
+    # after it.
     storage.test_event('frame', .25)
+    start = time.perf_counter()
+    told = display.wait_frame(2)
+    assert told is not None and told[1] == pytest.approx(.25)
+    assert time.perf_counter() - start < .2
+    # Once: the next frame waits for a refresh of its own.
     start = time.perf_counter()
     assert display.wait_frame(.05) is None
     assert .04 < time.perf_counter() - start < 1
-    # The one after is.
-    storage.test_event('frame', .25, .02)
-    start = time.perf_counter()
-    assert display.wait_frame(2) is not None
-    assert .01 < time.perf_counter() - start < 1
 
     # The same when the system's events were run in between.
+    storage.test_event('frame', .25, .02)
+    assert display.wait_frame(2) is not None
     storage.test_event('frame', .25)
     while storage.poll() is not False:
         pass
-    assert display.wait_frame(.05) is None
-    # No frame is being made now: one that comes is the next frame's start,
-    # also before the wait.
-    storage.test_event('frame', .25)
+    start = time.perf_counter()
     assert display.wait_frame(2) is not None
+    assert time.perf_counter() - start < .2
+
+    # More than one went by while the frame was made: the next frame is
+    # one frame, started from the last of them.
+    storage.test_event('frame', .25, .02)
+    assert display.wait_frame(2) is not None
+    storage.test_event('frame', .25)
+    storage.test_event('frame', .5)
+    told = display.wait_frame(2)
+    assert told is not None and told[1] == pytest.approx(.5)
+    assert display.wait_frame(.05) is None
 
 
-def test_native_frame_of_an_async_loop_starts_at_a_refresh(
+def test_native_refresh_while_a_frame_of_an_async_loop_is_made(
         native: WindowVulkan, display: ModuleType) -> None:
     import select
     storage = native._win
@@ -1730,13 +1741,14 @@ def test_native_frame_of_an_async_loop_starts_at_a_refresh(
     storage.test_event('frame', .01)
     assert readable(1)
     assert display.take_frame() is not None
-    # A refresh comes while it is: no start of the next frame.
+    # A refresh comes while it is: the start of the next frame, once.
     time.sleep(.02)
     storage.test_event('frame', .01)
     assert readable(1)
-    assert display.take_frame() is None
+    assert display.take_frame() is not None
     assert not readable()
-    # The one after is.
+    assert display.take_frame() is None
+    # And the one after it of the frame after.
     time.sleep(.02)
     storage.test_event('frame', .01)
     assert readable(1)
