@@ -908,6 +908,11 @@ int vkgl_surface_present(vkgl_surface *surface) {
     return g_context->present(*surface) ? 1 : 0;
 }
 
+int vkgl_surface_show_unshown(vkgl_surface *surface) {
+    if (!g_context || !surface) return 0;
+    return g_context->showUnshown(*surface) ? 1 : 0;
+}
+
 void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync) {
     if (!surface || surface->vsync == (vsync != 0)) return;
     surface->vsync = vsync != 0;

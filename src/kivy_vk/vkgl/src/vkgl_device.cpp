@@ -144,6 +144,8 @@ bool Device::create(const std::string &driver, std::string &error) {
     }
     hasSwapchain = hasSurfaceExtensions && contains(deviceAvailable, "VK_KHR_swapchain");
     if (hasSwapchain) deviceExtensions.push_back("VK_KHR_swapchain");
+    hasDisplayTiming = hasSwapchain && contains(deviceAvailable, "VK_GOOGLE_display_timing");
+    if (hasDisplayTiming) deviceExtensions.push_back("VK_GOOGLE_display_timing");
     for (const auto &name : deviceExtensions) deviceExtensionPointers.push_back(name.c_str());
 
     float priority = 1;

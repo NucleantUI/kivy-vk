@@ -605,6 +605,11 @@ class WindowVulkan(WindowBase):
         if paused:
             self._sync_size_after_pause()
 
+        # A frame that came sooner than the display could take it (no
+        # vsync) is the last one until another is drawn: the screen still
+        # gets it.
+        self._win.show_unshown()
+
         while True:
             event = self._win.poll()
             if event is False:

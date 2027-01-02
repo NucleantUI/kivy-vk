@@ -94,6 +94,8 @@ VkResult createSurface(VkInstance instance, void *nativeHandle, VkSurfaceKHR *su
     return vkCreateMetalSurfaceEXT(instance, &info, nullptr, surface);
 }
 
+bool displayKeepsImages() { return true; }
+
 void *scopeEnter() { return objc_autoreleasePoolPush(); }
 
 void scopeLeave(void *token) { objc_autoreleasePoolPop(token); }

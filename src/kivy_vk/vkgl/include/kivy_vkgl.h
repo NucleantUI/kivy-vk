@@ -91,10 +91,26 @@ int vkgl_surface_set_window(vkgl_surface *surface, void *native_handle);
 void vkgl_surface_make_current(vkgl_surface *surface);
 
 /* Ends the frame: submits what was drawn and, with a window, shows
-   framebuffer 0. 1 when a frame was shown (always 1 without a window). */
+   framebuffer 0. 0 when there is a window and the frame could not be shown
+   (always 1 without a window). A frame that is left unshown without vsync
+   (vkgl_surface_set_vsync) is 1 as well. */
 int vkgl_surface_present(vkgl_surface *surface);
 
-/* Wait for the display in present (the default) or not. */
+/* Hands the display the last frame, if vkgl_surface_present() left it
+   unshown and the display can take it now: the frame is the last one until
+   another is drawn. For the window to call at every refresh. 1 when the
+   frame was handed over, 0 when there was none or the display cannot take
+   it yet. */
+int vkgl_surface_show_unshown(vkgl_surface *surface);
+
+/* Wait for the display in present (the default) or not.
+
+   A display that keeps the images it is handed until its next refresh (a
+   Mac's: a CAMetalLayer) is waited for whenever it has no image left, in any
+   present mode. Without vsync the frames are there drawn into an image of
+   the surface's own, and present hands the display a copy as often as the
+   display can take one. A frame that comes sooner is drawn and not shown
+   (vkgl_surface_show_unshown shows it later, if it stays the last one). */
 void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync);
 
 /* Whether glReadPixels can read a window's framebuffer 0. Off by default:

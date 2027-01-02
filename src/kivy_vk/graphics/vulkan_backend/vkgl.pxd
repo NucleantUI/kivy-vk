@@ -41,6 +41,7 @@ cdef extern from "kivy_vkgl.h" nogil:
     int vkgl_surface_set_window(vkgl_surface *surface, void *native_handle)
     void vkgl_surface_make_current(vkgl_surface *surface)
     int vkgl_surface_present(vkgl_surface *surface)
+    int vkgl_surface_show_unshown(vkgl_surface *surface)
     void vkgl_surface_set_vsync(vkgl_surface *surface, int vsync)
     int vkgl_surface_set_readable(vkgl_surface *surface, int readable)
     uint64_t vkgl_surface_passes_opened(vkgl_surface *surface)

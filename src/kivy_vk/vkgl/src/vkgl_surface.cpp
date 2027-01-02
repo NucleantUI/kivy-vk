@@ -28,6 +28,19 @@
  * with no area, one the system took away), framebuffer 0 is an image of the
  * surface's own, stored GL's way, and present only ends the frame.
  *
+ * Without vsync, on a display that keeps its images
+ * (platform::displayKeepsImages: a CAMetalLayer), framebuffer 0 is the
+ * surface's own image with a window, too. Such a display shows one image and
+ * has the others waiting; it gives none of them back before its next
+ * refresh, and whoever then asks for one more waits for that refresh. A
+ * frame drawn into the display's image is so waited for by the display,
+ * vsync or not. Drawn into the surface's own image, it is waited for by
+ * nothing: present hands the display a copy when the display has an image
+ * to take it with (displayTakesFrame), and a frame that comes sooner than
+ * that is drawn and not shown, which the display could not have done with
+ * it either. The copy is where the rows are turned: the surface's image has
+ * GL's first row first, the display's has the top one.
+ *
  * Either way framebuffer 0 has a depth/stencil image. What that holds is
  * gone after present, as GL has it after a swap.
  *
@@ -43,6 +56,7 @@
 #include "vkgl_internal.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 
 namespace vkgl {
@@ -76,7 +90,10 @@ void Context::retireSurfaceImages(Surface &target) {
 bool Context::surfaceTarget(Surface &target, RenderTarget *out) {
     Image *color = nullptr;
     VkFramebuffer *framebuffer = nullptr;
-    if (acquireImage(target)) {
+    /* The display's image, unless the surface's frames are its own. A frame
+       that has the display's image keeps it: `ownFrames` may have changed
+       with the swapchain that image is of. */
+    if ((target.acquired || !target.ownFrames) && acquireImage(target)) {
         color = target.swapchainImages[target.imageIndex];
         framebuffer = &target.swapchainFramebuffers[target.imageIndex];
     } else {
@@ -330,6 +347,14 @@ bool Context::makeSwapchain(Surface &target) {
     uint32_t imageCount = capabilities.minImageCount + 1;
     if (capabilities.maxImageCount > 0) imageCount = std::min(imageCount, capabilities.maxImageCount);
 
+    /* Without vsync, and the display still keeps its images: the frames are
+       drawn into the surface's own image, and copied into these. Not
+       without knowing how long a refresh takes: that says when the display
+       can take a frame. */
+    const bool ownFrames =
+        presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR && device.hasDisplayTiming && platform::displayKeepsImages() &&
+        (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
+
     /* Drawn into and shown, nothing else: images the display alone reads
        are the ones it can do the most with (a CAMetalLayer's framebufferOnly
        stays on). TRANSFER_SRC, where there is, only for a surface that is
@@ -338,6 +363,12 @@ bool Context::makeSwapchain(Surface &target) {
     target.swapchainReadable =
         target.readable && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
     if (target.swapchainReadable) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    /* Also for the one frame that was drawn into the surface's own image
+       before vsync was turned on (present). */
+    const bool takesCopy =
+        ownFrames ||
+        (target.copiesOwn && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0);
+    if (takesCopy) usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if ((capabilities.supportedCompositeAlpha & alpha) == 0) {
@@ -383,6 +414,10 @@ bool Context::makeSwapchain(Surface &target) {
         return false;
     }
     target.swapchain = swapchain;
+    target.ownFrames = ownFrames;
+    target.swapchainTakesCopy = takesCopy;
+    /* Asked of the new one: the window can be on another display now. */
+    target.refreshNanoseconds = 0;
     count = 0;
     vkGetSwapchainImagesKHR(device.device, swapchain, &count, nullptr);
     std::vector<VkImage> images(count);
@@ -457,17 +492,85 @@ bool Context::acquireImage(Surface &target) {
 
 /* MARK: - Present */
 
-bool Context::present(Surface &target) {
+static uint64_t nanoseconds() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/* A display that keeps its images takes the waiting ones back at its next
+   refresh: it can be handed as many frames a refresh as it has images
+   waiting, and is waited for with one more. Which of its images are back
+   cannot be asked, so the frames it is handed are kept that part of a
+   refresh apart. */
+bool Context::displayTakesFrame(Surface &target) {
+    const uint64_t now = nanoseconds();
+    /* A window can move to another display: asked again every second. */
+    if (target.swapchain != VK_NULL_HANDLE &&
+        (target.refreshNanoseconds == 0 || now - target.refreshAsked >= 1000000000ull)) {
+        VkRefreshCycleDurationGOOGLE refresh{};
+        if (vkGetRefreshCycleDurationGOOGLE(device.device, target.swapchain, &refresh) == VK_SUCCESS) {
+            target.refreshNanoseconds = refresh.refreshDuration;
+        }
+        target.refreshAsked = now;
+    }
+    const uint64_t waiting = target.swapchainImages.size() > 1 ? target.swapchainImages.size() - 1 : 1;
+    /* Not known yet how long a refresh takes: handed over, and waited for
+       if it comes to that. And always when a test asked for what is shown. */
+    if (!target.captureNext && target.handedOver != 0 && target.refreshNanoseconds != 0 &&
+        now - target.handedOver < target.refreshNanoseconds / waiting) {
+        return false;
+    }
+    target.handedOver = now;
+    return true;
+}
+
+/* A frame that was drawn and not shown is the last one until another is
+   drawn: the screen still gets it, once the display can take it. Asked by
+   the window at every refresh. */
+bool Context::showUnshown(Surface &target) {
+    if (!target.unshown) return false;
+    Image *own = target.color;
+    if (target.acquired || target.vkSurface == VK_NULL_HANDLE || !own ||
+        own->layout == VK_IMAGE_LAYOUT_UNDEFINED || own->width != target.width || own->height != target.height) {
+        /* Nothing of it is left to show: the surface has another size, or
+           no window. */
+        target.unshown = false;
+        return false;
+    }
+    /* The next frame is being drawn into it: that one's present shows it. */
+    if (target.vkFramebuffer != VK_NULL_HANDLE && frame.window.passFramebuffer == target.vkFramebuffer) return false;
+    if (!displayTakesFrame(target)) return false;
+    return present(target, true);
+}
+
+bool Context::present(Surface &target, bool again) {
     platform::Scope scope;
+    /* The frame is in the surface's own image, and is shown as a copy of
+       it, if the display can take one now. */
+    const bool ownFrame = (target.ownFrames || again) && !target.acquired && target.vkSurface != VK_NULL_HANDLE;
+    const bool shown = !ownFrame || again || displayTakesFrame(target);
+    target.unshown = ownFrame && !shown;
     /* A window, and nothing in this frame asked for framebuffer 0: there is
        still a picture to hand over. */
-    if (!target.acquired && !target.withoutImage) acquireImage(target);
+    target.copiesOwn = ownFrame;
+    if (shown && !target.acquired && !target.withoutImage) acquireImage(target);
+    target.copiesOwn = false;
     target.withoutImage = false;
     if (!target.acquired) {
-        /* Nothing to show it on: the frame is just finished. */
+        /* No image for the frame that was left unshown: it stays so. */
+        if (again) return false;
         const bool own =
             target.vkFramebuffer != VK_NULL_HANDLE && frame.window.passFramebuffer == target.vkFramebuffer;
         frame.endPass(frame.window, own);
+        if (!shown) {
+            /* Drawn, and not shown: the GPU is not waited for either, the
+               next frame takes the other slot. */
+            frame.submit();
+            frame.advance();
+            return true;
+        }
+        /* Nothing to show it on: the frame is just finished. */
         frame.finish();
         return target.vkSurface == VK_NULL_HANDLE;
     }
@@ -475,8 +578,30 @@ bool Context::present(Surface &target) {
     const uint32_t imageIndex = target.imageIndex;
     Image &image = *target.swapchainImages[imageIndex];
     /* A pass of another surface's is not this frame's to end as its last. */
-    const VkFramebuffer framebuffer = target.swapchainFramebuffers[imageIndex];
+    const VkFramebuffer framebuffer = ownFrame ? target.vkFramebuffer : target.swapchainFramebuffers[imageIndex];
     if (framebuffer == VK_NULL_HANDLE || frame.window.passFramebuffer != framebuffer) frame.endPass(frame.window);
+    if (ownFrame) {
+        /* The frame's last pass, and its picture into the display's image,
+           every pixel of it. Bottom up: GL's first row is the display's
+           last. */
+        frame.endPass(frame.window, true);
+        Image *own = target.color;
+        if (own && own->layout != VK_IMAGE_LAYOUT_UNDEFINED && target.swapchainTakesCopy) {
+            frame.transition(*own, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, frame.window);
+            frame.transition(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, frame.window);
+            const VkCommandBuffer cmd = frame.record(frame.window);
+            VkImageBlit blit{};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.srcOffsets[1] = {own->width, own->height, 1};
+            blit.dstOffsets[0] = {0, image.height, 0};
+            blit.dstOffsets[1] = {image.width, 0, 1};
+            const bool sameSize = own->width == image.width && own->height == image.height;
+            vkCmdBlitImage(
+                cmd, own->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image.image,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+        }
+    }
     if (image.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
         /* Nothing was drawn: black, not what the image happens to hold. */
         RenderTarget empty;
@@ -554,6 +679,9 @@ bool Context::present(Surface &target) {
     const VkResult result = vkQueuePresentKHR(device.queue, &info);
     target.acquired = false;
     frame.advance();
+    /* A swapchain that can be copied into for this one frame only: the next
+       one is the display's alone again. */
+    if (target.swapchainTakesCopy && !target.ownFrames) target.swapchainStale = true;
     if (result == VK_ERROR_OUT_OF_DATE_KHR || (result == VK_SUBOPTIMAL_KHR && !target.turnedBySystem)) {
         target.swapchainStale = true;
     } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {

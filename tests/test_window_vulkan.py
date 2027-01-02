@@ -136,6 +136,10 @@ class FakeStorage:
             return self.events.pop(0)
         return False
 
+    def show_unshown(self) -> bool:
+        # Asked by every pass of the main loop: no frame is left unshown.
+        return False
+
 
 @contextmanager
 def fake_window(
@@ -1846,6 +1850,148 @@ def test_native_frames_are_not_waited_for_and_keep_what_they_draw(
         native.canvas.remove(rectangle)
         native.canvas.ask_update()
         turn(native)
+
+
+@pytest.fixture
+def without_vsync(native: WindowVulkan) -> Iterator[WindowVulkan]:
+    # The native window, with frames that do not wait for the display.
+    surface = native._win.surface
+    surface.set_vsync(False)
+    try:
+        yield native
+    finally:
+        surface.set_vsync(True)
+        native.canvas.ask_update()
+        turn(native)
+
+
+def test_native_frame_without_vsync_is_shown_the_right_way_up(
+        without_vsync: WindowVulkan) -> None:
+    # Where the display keeps its images (a Mac's), such a frame is drawn
+    # into the surface's own image and copied into the display's: every
+    # pixel, and GL's first row last.
+    test_native_presents_the_frame_the_right_way_up(without_vsync)
+
+
+def test_native_frames_without_vsync_keep_what_they_draw(
+        without_vsync: WindowVulkan) -> None:
+    # Frames that come sooner than the display can take them are drawn and
+    # not shown. The one that is shown in the end is the last one.
+    test_native_frames_are_not_waited_for_and_keep_what_they_draw(
+        without_vsync)
+
+
+def test_native_frames_without_vsync_are_not_waited_for_by_the_display(
+        without_vsync: WindowVulkan) -> None:
+    # A Mac's display has three images and keeps the ones it is handed until
+    # its next refresh: frames drawn into them come two to a refresh, vsync
+    # or not. Drawn into the surface's own image they come as they are made,
+    # every one of them drawn.
+    if sys.platform != 'darwin':
+        pytest.skip('a display that is not waited for without vsync')
+    from kivy.graphics.opengl import (
+        GL_COLOR_BUFFER_BIT, glClear, glClearColor)
+    storage = without_vsync._win
+    surface = storage.surface
+    rate = storage.get_refresh_rate() or 60.
+    storage.make_current()
+
+    def frame() -> None:
+        glClearColor(0, 0, 1, 1)
+        glClear(GL_COLOR_BUFFER_BIT)
+        storage.flip()
+
+    for _ in range(4):      # the swapchain without vsync, and its first frames
+        frame()
+    frames = 60
+    passes = surface.passes_opened()
+    loaded, stored = surface.planes()
+    start = time.perf_counter()
+    for _ in range(frames):
+        frame()
+    taken = time.perf_counter() - start
+    # Twice as fast as two to a refresh is far from what the display allows,
+    # and far from what a frame that clears takes.
+    assert taken < frames / (2 * rate) / 2
+    assert surface.passes_opened() - passes == frames
+    assert surface.planes() == (loaded, stored + frames)
+
+
+def test_native_frame_left_unshown_without_vsync_is_shown_later(
+        without_vsync: WindowVulkan) -> None:
+    # A frame that comes sooner than the display can take it is not shown.
+    # It is the last one until another is drawn, and the screen gets it as
+    # soon as the display can take it: the window asks at every refresh.
+    if sys.platform != 'darwin':
+        pytest.skip('a display that is not waited for without vsync')
+    from kivy.graphics.opengl import (
+        GL_COLOR_BUFFER_BIT, glClear, glClearColor)
+    storage = without_vsync._win
+    surface = storage.surface
+    rate = storage.get_refresh_rate() or 60.
+    storage.make_current()
+
+    def frame(color: Sequence[float]) -> None:
+        glClearColor(*color)
+        glClear(GL_COLOR_BUFFER_BIT)
+        storage.flip()
+
+    for _ in range(4):      # the swapchain without vsync, and its first frames
+        frame((0, 0, 1, 1))
+    time.sleep(2 / rate)
+    frame((0, 0, 1, 1))     # handed over
+    frame((0, 1, 0, 1))     # too soon after it: drawn, and not shown
+    assert not storage.show_unshown()       # still too soon
+    time.sleep(2 / rate)
+    surface.capture_next_present()
+    assert storage.show_unshown()
+    shown = surface.captured()
+    if shown is None:
+        pytest.skip('the swapchain cannot be read back here')
+    width, height, pixels = shown
+    assert tuple(pixels[:4]) == (0, 255, 0, 255)
+    assert tuple(pixels[-4:]) == (0, 255, 0, 255)
+    # Shown once: there is nothing left to show.
+    time.sleep(2 / rate)
+    assert not storage.show_unshown()
+
+
+def test_native_frame_drawn_before_vsync_is_turned_on_is_shown(
+        without_vsync: WindowVulkan) -> None:
+    # A frame that was left unshown is in the surface's own image. With
+    # vsync turned on the display's images are its alone again: the one this
+    # frame goes to is still one it can be copied into.
+    if sys.platform != 'darwin':
+        pytest.skip('a display that is not waited for without vsync')
+    from kivy.graphics.opengl import (
+        GL_COLOR_BUFFER_BIT, glClear, glClearColor)
+    storage = without_vsync._win
+    surface = storage.surface
+    rate = storage.get_refresh_rate() or 60.
+    storage.make_current()
+
+    def frame(color: Sequence[float]) -> None:
+        glClearColor(*color)
+        glClear(GL_COLOR_BUFFER_BIT)
+        storage.flip()
+
+    for _ in range(4):
+        frame((0, 0, 1, 1))
+    time.sleep(2 / rate)
+    frame((0, 0, 1, 1))
+    frame((1, 0, 0, 1))     # drawn, and not shown
+    surface.set_vsync(True)
+    time.sleep(2 / rate)
+    surface.capture_next_present()
+    assert storage.show_unshown()
+    shown = surface.captured()
+    if shown is None:
+        pytest.skip('the swapchain cannot be read back here')
+    width, height, pixels = shown
+    assert tuple(pixels[:4]) == (255, 0, 0, 255)
+    assert tuple(pixels[-4:]) == (255, 0, 0, 255)
+    # And the frames after it are drawn into the display's images again.
+    assert _clear_and_show(storage, (0, 1, 0, 1))[1] == (0, 255, 0, 255)
 
 
 def test_native_frames_are_whole_after_the_swapchain_is_replaced(

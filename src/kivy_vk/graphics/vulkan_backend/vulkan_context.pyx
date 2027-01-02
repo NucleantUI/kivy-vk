@@ -185,6 +185,15 @@ cdef class VulkanSurface:
                 <vkgl.vkgl_surface *>self._surface)
         return bool(shown)
 
+    def show_unshown(self):
+        cdef int shown
+        if self._surface == NULL:
+            return False
+        with nogil:
+            shown = vkgl.vkgl_surface_show_unshown(
+                <vkgl.vkgl_surface *>self._surface)
+        return bool(shown)
+
     def set_vsync(self, vsync):
         if self._surface != NULL:
             vkgl.vkgl_surface_set_vsync(

@@ -556,6 +556,11 @@ cdef class _WindowVulkanStorage:
             self._sync_surface()
             self.surface.present()
 
+    def show_unshown(self):
+        if self.surface is not None:
+            return self.surface.show_unshown()
+        return False
+
     cdef _live_resize(self, int width, int height):
         if self._event_filter is not None:
             self._event_filter('windowresized', width, height)

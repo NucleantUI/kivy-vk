@@ -97,8 +97,24 @@ class VulkanSurface:
         shown (it has no area, for instance).
         '''
 
+    def show_unshown(self) -> bool:
+        '''Hand the display the last frame, if :meth:`present` left it
+        unshown (see :meth:`set_vsync`) and the display can take it now.
+
+        Such a frame is the last one until another is drawn: the window
+        asks at every refresh. Returns True when the frame was handed over.
+        '''
+
     def set_vsync(self, vsync: bool) -> None:
-        '''Whether :meth:`present` waits for the display. On by default.'''
+        '''Whether :meth:`present` waits for the display. On by default.
+
+        A Mac's display keeps the images it is handed until its next
+        refresh, and is waited for whenever it has none left. Without vsync
+        the frames are there drawn into an image of the surface's own, and
+        :meth:`present` hands the display a copy as often as the display
+        can take one: a frame that comes sooner is drawn and not shown,
+        until :meth:`show_unshown` finds the display free for it.
+        '''
 
     def set_readable(self, readable: bool) -> bool:
         '''Whether ``glReadPixels`` can read framebuffer 0 of a window. Off

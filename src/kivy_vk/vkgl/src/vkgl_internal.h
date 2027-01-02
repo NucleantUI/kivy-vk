@@ -160,6 +160,9 @@ struct Device {
     /* Window support: the surface extensions and VK_KHR_swapchain. */
     bool hasSurfaceExtensions = false;
     bool hasSwapchain = false;
+    /* VK_GOOGLE_display_timing: how long a refresh of a window's display
+       takes can be asked. */
+    bool hasDisplayTiming = false;
     uint32_t apiVersion = VK_API_VERSION_1_2;
     std::vector<std::string> instanceExtensions;
     std::vector<std::string> deviceExtensions;
@@ -709,6 +712,25 @@ struct vkgl_surface {
        acquired again. */
     std::vector<VkSemaphore> renderSemaphores;
     bool vsync = true;
+    /* Without vsync on a display that keeps its images (see
+       vkgl_surface.cpp): with a window too, framebuffer 0 is `color`, and
+       present hands the display a copy of it when the display can take
+       one. Set when the swapchain is made. */
+    bool ownFrames = false;
+    /* For that: how long a refresh of the display takes, when that was
+       asked, and when a frame was last handed over. Nanoseconds; 0 for
+       not yet. */
+    uint64_t refreshNanoseconds = 0;
+    uint64_t refreshAsked = 0;
+    uint64_t handedOver = 0;
+    /* The last frame is in `color` and the display was not handed it: it is
+       still what the screen is to get (Context::showUnshown). */
+    bool unshown = false;
+    /* The image acquired next gets `color` copied into it: a swapchain that
+       is made for it is one that can be copied into, whatever it is for
+       otherwise. And whether the one there is can be. */
+    bool copiesOwn = false;
+    bool swapchainTakesCopy = false;
     /* Make a new swapchain before the next image is acquired. */
     bool swapchainStale = false;
     /* The display is turned, and the system turns what it is handed (see
@@ -915,12 +937,20 @@ struct Context {
     bool attachWindow(Surface &surface, void *nativeHandle);
     void detachWindow(Surface &surface);
     void makeCurrent(Surface *surface);
-    bool present(Surface &surface);
+    /* `again`: the frame that present left unshown, for showUnshown. */
+    bool present(Surface &surface, bool again = false);
+    /* The surface's last frame, if present left it unshown and the display
+       can take it now. Whether it was handed over. */
+    bool showUnshown(Surface &surface);
     void destroySurface(Surface *surface);
     /* Framebuffer 0 of the surface for this frame, ready to render into:
-       the swapchain image, acquired if it wasn't, or the surface's own. */
+       the swapchain image, acquired if it wasn't, or the surface's own
+       (no image to be had, or `ownFrames`). */
     bool surfaceTarget(Surface &surface, RenderTarget *out);
     bool acquireImage(Surface &surface);
+    /* For a surface with `ownFrames`: whether the display can be handed a
+       frame now without being waited for. Counts it as handed over. */
+    bool displayTakesFrame(Surface &surface);
     bool setSurfaceReadable(Surface &surface, bool readable);
     void retireSurfaceFramebuffers(Surface &surface);
     void retireSurfaceImages(Surface &surface);

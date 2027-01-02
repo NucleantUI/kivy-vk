@@ -47,6 +47,8 @@ VkResult createSurface(VkInstance instance, void *nativeHandle, VkSurfaceKHR *su
     return vkCreateAndroidSurfaceKHR(instance, &info, nullptr, surface);
 }
 
+bool displayKeepsImages() { return false; }
+
 void *scopeEnter() { return nullptr; }
 
 void scopeLeave(void *) {}

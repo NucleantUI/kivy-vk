@@ -173,6 +173,11 @@ class _WindowVulkanStorage:
 
     def flip(self) -> None: ...
 
+    def show_unshown(self) -> bool:
+        '''Show the last frame, if it was drawn without vsync and sooner
+        than the display could take it. See ``VulkanSurface.show_unshown``.
+        '''
+
     def push(self, *event: _EventValue) -> None:
         '''Queue an event by hand, ahead of the system's: for tests.'''
 

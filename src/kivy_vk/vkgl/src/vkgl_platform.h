@@ -2,7 +2,7 @@
  * vkgl_platform.h - what differs between platforms, and nothing else.
  *
  * Everything in the library but this is plain Vulkan. One file per platform
- * answers the five questions below, and setup.py compiles the one for the
+ * answers the six questions below, and setup.py compiles the one for the
  * platform being built:
  *
  *   vkgl_platform_apple.cpp    macOS and iOS: MoltenVK, a CAMetalLayer
@@ -62,6 +62,14 @@ void layerSettings(std::vector<VkLayerSettingEXT> &settings);
 /* A surface on the window's native handle: what vkgl_surface_create was
    given (a CAMetalLayer on Apple, an ANativeWindow on Android). */
 VkResult createSurface(VkInstance instance, void *nativeHandle, VkSurfaceKHR *surface);
+
+/* Whether a window's display keeps the images it is handed until its next
+   refresh, whatever the present mode is. A CAMetalLayer does: it has one
+   image it shows and the others waiting, gives none back before it has
+   shown a new one, and makes whoever asks for one more wait until then.
+   Where this is true, a surface without vsync draws its frames into an
+   image of its own (see vkgl_surface.cpp). */
+bool displayKeepsImages();
 
 /* Called around each group of Vulkan calls that may leave platform
    objects to be released (see Scope). scopeEnter's result is handed back
